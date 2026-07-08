@@ -17,8 +17,8 @@ from telegram.ext import (
 # KONFIGURATION
 # ─────────────────────────────────────────
 
-TOKEN    = "8975041591:AAHdZCE2akV8uvuxjTj3AsKtBkdae5NXeKg"
-OWNER_ID = 7189950846
+TOKEN    = "8031656183:AAHcaKVjL1COx-TbgHPAldCpbKrRG4xwOcQ"
+OWNER_ID = 8557740388
 
 os.makedirs("downloads", exist_ok=True)
 os.makedirs("covers",    exist_ok=True)
