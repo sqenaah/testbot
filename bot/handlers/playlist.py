@@ -193,35 +193,25 @@ async def menu_support(call: types.CallbackQuery):
 
 @router.callback_query(lambda c: c.data == "menu:stats")
 async def menu_stats(call: types.CallbackQuery):
+    # Legacy handler — kept so older clients don't get 'unknown callback' errors.
     lang = await mongo.get_lang(call.from_user.id)
-    songs = await mongo.get_songs(call.from_user.id)
-    await call.message.edit_text(
-        t(lang, "stats_title").format(
-            count=len(songs),
-            searches=0,
-            lang=("Русский 🇷🇺" if lang == "ru" else "Հայերեն 🇦🇲"),
-        ),
-        reply_markup=main_menu_keyboard(lang),
-    )
+    await call.message.edit_text(_welcome(lang),
+                                 reply_markup=main_menu_keyboard(lang))
     await call.answer()
 
 
 @router.callback_query(lambda c: c.data == "menu:share")
 async def menu_share(call: types.CallbackQuery):
+    # Legacy handler — kept so older clients don't get 'unknown callback' errors.
     lang = await mongo.get_lang(call.from_user.id)
-    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="📲 Telegram",
-                                 url=f"https://t.me/share/url?url=@YourBotUsername"),
-        ],
-        [
-            InlineKeyboardButton(text=_lbl(lang, "menu_back"),
-                                 callback_data="menu:home"),
-        ],
-    ])
-    await call.message.edit_text(t(lang, "share_chooser"), reply_markup=kb)
+    await call.message.edit_text(_welcome(lang),
+                                 reply_markup=main_menu_keyboard(lang))
     await call.answer()
+
+
+def _welcome(lang: str) -> str:
+    from bot.texts import t as _t
+    return _t(lang, "intro")
 
 
 def _lbl(lang: str, key: str) -> str:

@@ -9,7 +9,6 @@ from bot.core import mongo
 from bot.handlers.ui import (
     language_keyboard,
     main_menu_keyboard,
-    settings_keyboard,
 )
 from bot.texts import t
 
@@ -73,6 +72,14 @@ async def home_callback(call: types.CallbackQuery, state: FSMContext):
     await call.answer()
 
 
+@router.callback_query(lambda c: c.data == "menu:lang")
+async def menu_lang(call: types.CallbackQuery):
+    """Direct language picker entry from the main menu."""
+    await _open_picker(call, edit=True)
+    await call.answer()
+
+
+# Backward-compat: old "settings:lang" callback still routes to the picker.
 @router.callback_query(lambda c: c.data == "settings:lang")
 async def settings_lang(call: types.CallbackQuery):
     await _open_picker(call, edit=True)
@@ -101,17 +108,8 @@ async def language_chosen(call: types.CallbackQuery, state: FSMContext):
 
 @router.callback_query(lambda c: c.data == "menu:settings")
 async def menu_settings(call: types.CallbackQuery):
-    lang = await mongo.get_lang(call.from_user.id)
-    await call.message.edit_text(t(lang, "settings_title"),
-                                 reply_markup=settings_keyboard(lang))
-    await call.answer()
-
-
-@router.callback_query(lambda c: c.data == "settings:back")
-async def settings_back(call: types.CallbackQuery):
-    lang = await mongo.get_lang(call.from_user.id)
-    await call.message.edit_text(_welcome_greeting(lang),
-                                 reply_markup=settings_keyboard(lang))
+    # Legacy handler — old bots may still hit this. Just route to the picker.
+    await _open_picker(call, edit=True)
     await call.answer()
 
 

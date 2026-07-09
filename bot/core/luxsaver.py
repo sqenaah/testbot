@@ -182,8 +182,10 @@ def _is_audio_like(message: Message) -> bool:
 def _extract_meta(message: Message) -> tuple[str, str, Optional[int]]:
     """Extract (title, artist, duration) from a LuxSaver audio message.
 
-    Safe for both `Audio` and `Document` payloads — this is where the bug
-    lived in the old code.
+    Safe for both `Audio` and `Document` payloads. The bot originally only
+    read Audio-typed fields and ignored Document attributes, which is why
+    files came through with no title, no artist and a generic `track.mp3`
+    filename. Now we read both shapes and fall back to the caption.
     """
     title = "—"
     artist = "—"
@@ -191,9 +193,12 @@ def _extract_meta(message: Message) -> tuple[str, str, Optional[int]]:
 
     audio = getattr(message, "audio", None)
     if audio is not None:
-        title    = getattr(audio, "title",    None) or title
-        artist   = getattr(audio, "performer", None) or artist
-        # `DocumentAttributeAudio` carries duration; try it
+        t = getattr(audio, "title", None)
+        a = getattr(audio, "performer", None)
+        if t:
+            title = t
+        if a:
+            artist = a
         for attr in getattr(audio, "attributes", []) or []:
             d = getattr(attr, "duration", None)
             if isinstance(d, int):
@@ -202,44 +207,112 @@ def _extract_meta(message: Message) -> tuple[str, str, Optional[int]]:
 
     doc = getattr(message, "document", None)
     if doc is not None:
-        # Document carries mime + filename; duration lives in attributes
         for attr in getattr(doc, "attributes", []) or []:
             d = getattr(attr, "duration", None)
             if isinstance(d, int) and duration is None:
                 duration = d
-            # Some senders set file_name on the attribute
-            if not getattr(attr, "file_name", None) and title == "—":
-                pass
 
-    # Try parsing the caption ("Artist - Title")
+    # Caption is the richest source for LuxSaver bot replies
+    # (typical format: "Artist - Title" or "Title · Artist").
     raw_text = (getattr(message, "message", "") or "").strip()
-    if (title == "—" or artist == "—") and raw_text and " - " in raw_text:
-        a, t = raw_text.split(" - ", 1)
-        if title == "—":
-            title = t.strip()
-        if artist == "—":
-            artist = a.strip()
+    if raw_text:
+        parsed = _parse_caption(raw_text)
+        if parsed:
+            a, t = parsed
+            if title == "—":
+                title = t
+            if artist == "—":
+                artist = a
 
     return title, artist, duration
 
 
+def _parse_caption(text: str) -> Optional[tuple[str, str]]:
+    """Parse a LuxSaver-style caption into (artist, title).
+
+    Supports common separators used by audio bots: ' - ', ' – ', ' — ', ' · '.
+    Returns None if no separator is found.
+    """
+    if not text:
+        return None
+    for sep in (" — ", " – ", " · ", " - "):
+        if sep in text:
+            left, right = text.split(sep, 1)
+            return left.strip(), right.strip()
+    return None
+
+
 def _extract_file_name(message: Message) -> str:
+    """Return a sensible filename with the original extension.
+
+    LuxSaver typically sends the file as a Document whose
+    DocumentAttributeFilename carries the real name (e.g. 'Song.mp3').
+    """
     audio = getattr(message, "audio", None)
     if audio is not None:
         for attr in getattr(audio, "attributes", []) or []:
             fn = getattr(attr, "file_name", None)
             if fn:
-                return fn
+                return _ensure_audio_extension(fn, _audio_mime(audio))
+
     doc = getattr(message, "document", None)
     if doc is not None:
         for attr in getattr(doc, "attributes", []) or []:
             fn = getattr(attr, "file_name", None)
             if fn:
-                return fn
+                return _ensure_audio_extension(fn, _doc_mime(doc))
         fn = getattr(doc, "file_name", None)
         if fn:
-            return fn
-    return "track.mp3"
+            return _ensure_audio_extension(fn, _doc_mime(doc))
+
+    # Fallback: derive a clean name from the (artist, title) tuple we know.
+    title, artist, _ = _extract_meta(message)
+    base = _slug(title) or "track"
+    return f"{artist} - {base}.mp3".strip(" -")
+
+
+def _audio_mime(audio) -> str:
+    return getattr(audio, "mime_type", None) or "audio/mpeg"
+
+
+def _doc_mime(doc) -> str:
+    return getattr(doc, "mime_type", None) or "audio/mpeg"
+
+
+_AUDIO_EXT = {
+    "audio/mpeg":    "mp3",
+    "audio/mp3":     "mp3",
+    "audio/aac":     "aac",
+    "audio/m4a":     "m4a",
+    "audio/mp4":     "m4a",
+    "audio/x-m4a":   "m4a",
+    "audio/ogg":     "ogg",
+    "audio/opus":    "opus",
+    "audio/flac":    "flac",
+    "audio/x-wav":   "wav",
+    "audio/wav":     "wav",
+}
+
+
+def _ensure_audio_extension(name: str, mime: str) -> str:
+    """If the filename lacks an audio extension, append one based on MIME."""
+    if "." in name.rsplit("/", 1)[-1]:
+        return name
+    ext = _AUDIO_EXT.get((mime or "").lower())
+    if not ext:
+        return f"{name}.mp3"
+    return f"{name}.{ext}"
+
+
+def _slug(s: str) -> str:
+    """Make a filesystem-safe slug for a track title."""
+    import re
+    s = (s or "").strip()
+    if not s or s == "—":
+        return ""
+    s = re.sub(r"[\\/:*?\"<>|]+", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:80]
 
 
 def _extract_mime(message: Message) -> str:
@@ -255,17 +328,33 @@ def _extract_mime(message: Message) -> str:
 
 
 async def _download_thumb(client: TelegramClient, message: Message) -> Optional[bytes]:
-    """Try to fetch the cover thumbnail attached to the audio message."""
+    """Try to fetch the cover thumbnail attached to the audio message.
+
+    LuxSaver sometimes sends the cover as a separate photo message a few
+    seconds before the audio. We look at the most recent few messages and
+    grab the newest photo whose ID is greater than the audio's.
+    """
     try:
         audio = getattr(message, "audio", None)
-        if audio is None:
-            return None
-        thumbs = getattr(audio, "thumbs", None) or []
-        if not thumbs:
-            return None
-        data = await client.download_media(thumbs[-1], file=bytes)
-        if isinstance(data, (bytes, bytearray)) and len(data) > 0:
-            return bytes(data)
+        if audio is not None:
+            thumbs = getattr(audio, "thumbs", None) or []
+            if thumbs:
+                data = await client.download_media(thumbs[-1], file=bytes)
+                if isinstance(data, (bytes, bytearray)) and len(data) > 0:
+                    return bytes(data)
+    except Exception:
+        pass
+
+    # Look for a recently sent photo from the same bot (cover usually preceeds audio).
+    try:
+        bot_peer = await client.get_entity(LUX_BOT_USERNAME)
+        async for msg in client.iter_messages(bot_peer, limit=10):
+            if msg.id >= message.id:
+                continue
+            if getattr(msg, "photo", None):
+                data = await client.download_media(msg, file=bytes)
+                if isinstance(data, (bytes, bytearray)) and len(data) > 0:
+                    return bytes(data)
     except Exception:
         pass
     return None

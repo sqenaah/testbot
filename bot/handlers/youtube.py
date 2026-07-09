@@ -18,6 +18,9 @@ from bot.handlers.ui import (
 )
 from bot.texts import t
 
+# Best-effort limit for send_audio on the Bot API.
+_AUDIO_MAX_BYTES = 50 * 1024 * 1024
+
 router = Router(name="youtube")
 
 
@@ -103,12 +106,10 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         await call.answer(t(lang, "yt_no_results"), show_alert=True)
         return
 
-    progress = await call.message.edit_text(t(lang, "yt_progress_title") + "\n\n▓░░░░░░░░░ 0%")
+    progress = await call.message.edit_text(t(lang, "yt_progress_title"))
 
     async def _bar_callback(pct: int) -> None:
-        """Update the progress message — currently the LuxSaver bot doesn't
-        emit percentage events, so we animate a 5s-then-finish sweep."""
-        # We do simple visual updates while waiting.
+        """Hook left in place in case LuxSaver emits progress events later."""
         pass
 
     await state.set_state("yt:downloading")
@@ -149,17 +150,7 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
     await state.set_state("yt:done")
 
     try:
-        await bot.send_audio(
-            chat_id=call.from_user.id,
-            audio=types.BufferedInputFile(result.file_bytes,
-                                          filename=result.file_name),
-            title=result.title,
-            performer=result.artist,
-            thumbnail=(
-                types.BufferedInputFile(result.thumb_bytes, filename="cover.jpg")
-                if result.thumb_bytes else None
-            ),
-        )
+        await _send_audio_to_user(bot, call.from_user.id, result)
     except Exception as e:
         await progress.edit_text(
             t(lang, "yt_err_generic").format(error=str(e)[:200]),
@@ -195,6 +186,7 @@ async def yt_save(call: types.CallbackQuery, state: FSMContext, bot: Bot):
     file_bytes: bytes = data.get("yt_file_bytes", b"")
     file_name: str = data.get("yt_file_name", "track.mp3")
     thumb_bytes = data.get("yt_thumb_bytes")
+    mime: str = data.get("yt_mime") or "audio/mpeg"
     title = data.get("yt_title_raw", "—")
     artist = data.get("yt_artist_raw", "—")
 
@@ -205,23 +197,25 @@ async def yt_save(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         await call.answer()
         return
 
-    sent = await bot.send_audio(
-        chat_id=call.from_user.id,
-        audio=types.BufferedInputFile(file_bytes, filename=file_name),
+    result = luxsaver.AudioResult(
+        file_bytes=file_bytes,
         title=title,
-        performer=artist,
-        thumbnail=(
-            types.BufferedInputFile(thumb_bytes, filename="cover.jpg")
-            if thumb_bytes else None
-        ),
+        artist=artist,
+        file_name=file_name,
+        thumb_bytes=thumb_bytes,
+        mime_type=mime,
     )
+    sent = await _send_audio_to_user(bot, call.from_user.id, result)
+    new_id = ""
+    if sent is not None and getattr(sent, "audio", None):
+        new_id = sent.audio.file_id
 
     await mongo.append_song(call.from_user.id, {
         "title": title,
         "artist": artist,
         "original_name": file_name,
         "audio_bytes_size": len(file_bytes),
-        "file_id": sent.audio.file_id if sent.audio else "",
+        "file_id": new_id,
     })
 
     await call.message.edit_text(
@@ -292,6 +286,14 @@ async def yt_redownload(call: types.CallbackQuery, state: FSMContext):
         yt_url=url,
     )
     await state.set_state("yt:done")
+
+    # Try sending the freshly re-downloaded audio so the user gets a real
+    # player, not just a stale message.
+    try:
+        await _send_audio_to_user(call.bot, call.from_user.id, result)
+    except Exception:
+        pass
+
     await progress.edit_text(
         t(lang, "yt_done").format(title=result.title, artist=result.artist),
         reply_markup=yt_done_keyboard(lang),
@@ -319,3 +321,51 @@ async def yt_more(call: types.CallbackQuery, state: FSMContext):
 
 def _welcome(lang: str) -> str:
     return t(lang, "intro")
+
+
+async def _send_audio_to_user(bot: Bot, user_id: int, result: luxsaver.AudioResult):
+    """Send the LuxSaver payload to the user while preserving the original
+    filename and (where possible) the original metadata.
+
+    Behaviour:
+      * If the title/artist are known AND the payload looks like a real
+        audio file (mp3/aac/m4a/opus) AND its size is within the 50 MB
+        audio-upload limit, send it via ``send_audio`` so it shows up with
+        proper title / artist / cover and a real filename in the player.
+      * Otherwise (very large file, missing metadata, unknown mime) fall
+        back to ``send_document`` so the user still receives an item with
+        its original filename and extension instead of an unnamed blob.
+    """
+    payload = types.BufferedInputFile(result.file_bytes, filename=result.file_name)
+    thumb = (
+        types.BufferedInputFile(result.thumb_bytes, filename="cover.jpg")
+        if result.thumb_bytes else None
+    )
+
+    looks_like_audio = bool(result.mime_type) and result.mime_type.startswith("audio/")
+    has_meta = bool(
+        result.title and result.title != "—"
+    ) and bool(
+        result.artist and result.artist != "—"
+    )
+    fits_audio = len(result.file_bytes) <= _AUDIO_MAX_BYTES
+
+    if looks_like_audio and has_meta and fits_audio:
+        try:
+            return await bot.send_audio(
+                chat_id=user_id,
+                audio=payload,
+                title=result.title,
+                performer=result.artist,
+                thumbnail=thumb,
+            )
+        except Exception:
+            # aiogram rejects payloads that aren't real audio; fall through.
+            pass
+
+    # Preserve the original filename by sending as a generic document.
+    return await bot.send_document(
+        chat_id=user_id,
+        document=payload,
+        thumbnail=thumb,
+    )

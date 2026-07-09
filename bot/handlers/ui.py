@@ -20,7 +20,7 @@ def _lbl(lang: str, key: str) -> str:
 # ── Top-level keyboard builders ─────────────────────────
 
 def main_menu_keyboard(lang: str) -> InlineKeyboardMarkup:
-    """Main menu: 2-column grid of big inline buttons."""
+    """Main menu: clean grid — no Settings (Language is right here)."""
     return InlineKeyboardMarkup(inline_keyboard=[
         [
             InlineKeyboardButton(text=_lbl(lang, "menu_youtube"),  callback_data="menu:youtube"),
@@ -31,12 +31,8 @@ def main_menu_keyboard(lang: str) -> InlineKeyboardMarkup:
             InlineKeyboardButton(text=_lbl(lang, "menu_delete"),   callback_data="menu:delete"),
         ],
         [
-            InlineKeyboardButton(text=_lbl(lang, "menu_settings"), callback_data="menu:settings"),
+            InlineKeyboardButton(text=_lbl(lang, "menu_lang"),     callback_data="menu:lang"),
             InlineKeyboardButton(text=_lbl(lang, "menu_support"),  callback_data="menu:support"),
-        ],
-        [
-            InlineKeyboardButton(text=_lbl(lang, "menu_stats"),    callback_data="menu:stats"),
-            InlineKeyboardButton(text=_lbl(lang, "menu_share"),    callback_data="menu:share"),
         ],
     ])
 
@@ -55,12 +51,16 @@ def playlist_keyboard(lang: str, count: int) -> InlineKeyboardMarkup:
             InlineKeyboardButton(text=_lbl(lang, "menu_addsong"),  callback_data="menu:addsong"),
         ],
         [
-            InlineKeyboardButton(text=_lbl(lang, "menu_settings"), callback_data="menu:settings"),
+            InlineKeyboardButton(text=_lbl(lang, "menu_delete"),   callback_data="menu:delete"),
+        ],
+        [
+            InlineKeyboardButton(text=_lbl(lang, "menu_lang"),     callback_data="menu:lang"),
             InlineKeyboardButton(text=_lbl(lang, "menu_support"),  callback_data="menu:support"),
         ],
     ])
 
 
+# Kept for backward-compatibility (some handlers still reference it).
 def settings_keyboard(lang: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=_lbl(lang, "settings_language"), callback_data="settings:lang")],
