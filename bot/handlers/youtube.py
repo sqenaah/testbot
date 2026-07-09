@@ -80,7 +80,10 @@ async def universal_text(message: types.Message, state: FSMContext):
         await state.clear()
         return
 
-    await state.update_data(yt_results=[results, [r["id"] for r in results]])
+    await state.update_data(
+        yt_results=[results, [r["id"] for r in results]],
+        yt_channels={r["id"]: r.get("channel") for r in results},
+    )
     await state.set_state("yt:picking")
     await msg.edit_text(t(lang, "yt_pick_one"),
                         reply_markup=yt_pick_keyboard(lang, results))
@@ -99,6 +102,7 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         await call.answer()
         return
     results, ids = pair
+    channels = data.get("yt_channels", {}) or {}
     try:
         vid = call.data.split(":", 2)[2]
     except IndexError:
@@ -121,7 +125,13 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
     await state.set_state("yt:downloading")
 
     try:
-        result = await luxsaver.download_audio(picked["url"], call.from_user.id)
+        # Pass the YouTube uploader name through so luxsaver can use it
+        # as an artist fallback if the LuxSaver reply carries no caption.
+        result = await luxsaver.download_audio(
+            picked["url"],
+            call.from_user.id,
+            fallback_channel=picked.get("channel"),
+        )
     except TimeoutError:
         await progress.edit_text(t(lang, "yt_err_timeout"),
                                  reply_markup=_back(lang))
@@ -152,6 +162,7 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         yt_title_raw=result.title,
         yt_artist_raw=result.artist,
         yt_url=picked["url"],
+        yt_channel=channels.get(vid) or picked.get("channel"),
     )
     await state.set_state("yt:done")
 
@@ -173,11 +184,28 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         first_id = sent_first.audio.file_id
     await state.update_data(yt_sent_file_id=first_id)
 
+    # The audio was already delivered to the user as a single
+    # ``send_audio`` message (player + cover). Now show the action menu.
     await progress.edit_text(
-        t(lang, "yt_done").format(title=result.title, artist=result.artist),
+        t(lang, "yt_done").format(
+            title=result.title,
+            artist=result.artist,
+            duration=_fmt_dur(result.duration),
+        ),
         reply_markup=yt_done_keyboard(lang),
     )
     await call.answer()
+
+
+def _fmt_dur(seconds) -> str:
+    if not isinstance(seconds, (int, float)) or seconds <= 0:
+        return ""
+    s = int(seconds)
+    m, s = divmod(s, 60)
+    h, m = divmod(m, 60)
+    if h:
+        return f"{h}:{m:02}:{s:02}"
+    return f"{m}:{s:02}"
 
 
 def _back(lang: str):
@@ -292,7 +320,12 @@ async def yt_redownload(call: types.CallbackQuery, state: FSMContext):
     await state.set_state("yt:downloading")
     progress = await call.message.edit_text(t(lang, "yt_progress_title"))
     try:
-        result = await luxsaver.download_audio(url, call.from_user.id)
+        data = await state.get_data()
+        result = await luxsaver.download_audio(
+            url,
+            call.from_user.id,
+            fallback_channel=data.get("yt_channel"),
+        )
     except Exception as e:
         await progress.edit_text(
             t(lang, "yt_err_generic").format(error=str(e)[:200]),
@@ -322,7 +355,11 @@ async def yt_redownload(call: types.CallbackQuery, state: FSMContext):
         pass
 
     await progress.edit_text(
-        t(lang, "yt_done").format(title=result.title, artist=result.artist),
+        t(lang, "yt_done").format(
+            title=result.title,
+            artist=result.artist,
+            duration=_fmt_dur(result.duration),
+        ),
         reply_markup=yt_done_keyboard(lang),
     )
     await call.answer()
