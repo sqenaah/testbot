@@ -99,7 +99,19 @@ payloads safely.
 | `/addsong`       | manual add-song flow (send a song file)  |
 | `/myplaylist`    | list your songs                          |
 | `/deletesong`    | pick a song to delete                    |
-| `/support`       | contact info                             |
+| `/support`       | contact info (with banner image)         |
+
+## UI
+
+The top-level main menu shows only four top-level actions:
+📥 YouTube, 📋 My Playlist, 🌐 Language, 🆘 Support.
+
+The ➕ Add and 🗑 Delete buttons were moved into the playlist view
+itself, so you can manage your tracks without leaving the playlist.
+The YouTube search screen uses a single 🔙 Гdelays մenjoy button (no
+❌ Փakdelays) and its result list shows music-note-prefixed buttons
+without numbering, with the “Искать ещё” / “Гdelays մenjoy” row at the
+bottom.
 
 ## Languages
 

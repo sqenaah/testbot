@@ -20,15 +20,17 @@ def _lbl(lang: str, key: str) -> str:
 # ── Top-level keyboard builders ─────────────────────────
 
 def main_menu_keyboard(lang: str) -> InlineKeyboardMarkup:
-    """Main menu: clean grid — no Settings (Language is right here)."""
+    """Main menu.
+
+    Per the latest request the ➕ Новая песня and 🗑 Удалить кнопки
+    are removed from here — adding and deleting songs now happens from
+    inside the playlist view (which always has its own add / delete
+    actions). That keeps the top-level menu focused on top-level tasks.
+    """
     return InlineKeyboardMarkup(inline_keyboard=[
         [
             InlineKeyboardButton(text=_lbl(lang, "menu_youtube"),  callback_data="menu:youtube"),
-            InlineKeyboardButton(text=_lbl(lang, "menu_addsong"),  callback_data="menu:addsong"),
-        ],
-        [
             InlineKeyboardButton(text=_lbl(lang, "menu_playlist"), callback_data="menu:playlist"),
-            InlineKeyboardButton(text=_lbl(lang, "menu_delete"),   callback_data="menu:delete"),
         ],
         [
             InlineKeyboardButton(text=_lbl(lang, "menu_lang"),     callback_data="menu:lang"),
@@ -48,10 +50,6 @@ def playlist_keyboard(lang: str, count: int) -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton(text=_lbl(lang, "menu_youtube"),  callback_data="menu:youtube"),
-            InlineKeyboardButton(text=_lbl(lang, "menu_addsong"),  callback_data="menu:addsong"),
-        ],
-        [
-            InlineKeyboardButton(text=_lbl(lang, "menu_delete"),   callback_data="menu:delete"),
         ],
         [
             InlineKeyboardButton(text=_lbl(lang, "menu_lang"),     callback_data="menu:lang"),
@@ -86,34 +84,35 @@ def language_keyboard(current: str) -> InlineKeyboardMarkup:
 
 
 def yt_pick_keyboard(lang: str, results: Iterable[dict]) -> InlineKeyboardMarkup:
-    rows: List[List[InlineKeyboardButton]] = []
-    rows.append([
-        InlineKeyboardButton(
-            text=_lbl(lang, "yt_more"),
-            callback_data="yt:more",
-        )
-    ])
-    rows.append([
-        InlineKeyboardButton(
-            text=_lbl(lang, "menu_back"),
-            callback_data="menu:home",
-        )
-    ])
-    rows.append([])
-    # Build result buttons (one per row).
+    """Build the YouTube search-results keyboard.
+
+    Layout (per request):
+      1. One button per result (no numbering, music-note prefix 🎵).
+      2. Trailing row: 🔍 Ուրdelays + 🔙 Գdelays մenjoy (search-again + back).
+    """
     buttons: List[List[InlineKeyboardButton]] = []
-    for i, r in enumerate(results, start=1):
+    for r in results:
         dur = _fmt_duration(r.get("duration"))
         ch = r.get("channel") or "—"
         title = (r.get("title") or "—")[:48]
-        text = f"🎬 {i}. {title}  ·  {ch}"
+        text = f"🎵 {title}  ·  {ch}"
         if dur:
             text += f"  ·  ⏱ {dur}"
         buttons.append([
             InlineKeyboardButton(text=text, callback_data=f"yt:pick:{r['id']}")
         ])
-    rows.extend(buttons[:8])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    # Trailing action row — moved to the very end of the keyboard.
+    buttons.append([
+        InlineKeyboardButton(
+            text=_lbl(lang, "yt_more"),
+            callback_data="yt:more",
+        ),
+        InlineKeyboardButton(
+            text=_lbl(lang, "menu_back"),
+            callback_data="menu:home",
+        ),
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 def yt_done_keyboard(lang: str) -> InlineKeyboardMarkup:
@@ -173,13 +172,28 @@ def yt_back_keyboard(lang: str) -> InlineKeyboardMarkup:
     ])
 
 
-def cancel_keyboard(lang: str) -> InlineKeyboardMarkup:
+def cancel_keyboard(lang: str, *, with_close: bool = False) -> InlineKeyboardMarkup:
+    """Inline keyboard shown while the bot is waiting for a piece of input
+    (e.g. the YouTube search query, or the AddSong prompt).
+
+    Per the latest user request, the YouTube search screen should only
+    show the 🔙 Гdelays մenjoy button (no ❌ Փakdelays). Other input flows
+    (e.g. AddSong's initial prompt) can opt back into the second button
+    by passing ``with_close=True``.
+    """
+    if with_close:
+        return InlineKeyboardMarkup(inline_keyboard=[
+            [
+                InlineKeyboardButton(text=_lbl(lang, "menu_back"),
+                                     callback_data="menu:home"),
+                InlineKeyboardButton(text=_lbl(lang, "menu_close"),
+                                     callback_data="action:cancel"),
+            ],
+        ])
     return InlineKeyboardMarkup(inline_keyboard=[
         [
             InlineKeyboardButton(text=_lbl(lang, "menu_back"),
                                  callback_data="menu:home"),
-            InlineKeyboardButton(text=_lbl(lang, "menu_close"),
-                                 callback_data="action:cancel"),
         ],
     ])
 
@@ -361,11 +375,14 @@ def rebuild_playlist_keyboard(
             ))
         rows.append(nav)
 
-    # Trailing menu
+    # Trailing menu — add / delete now live here, since the top-level
+    # main menu no longer carries those buttons. Add opens the YouTube
+    # search flow (the only way to add a track is via YouTube now);
+    # delete opens the in-playlist delete picker.
     rows.append([
         InlineKeyboardButton(
             text=_lbl(lang, "menu_addsong"),
-            callback_data="menu:addsong",
+            callback_data="menu:youtube",
         ),
         InlineKeyboardButton(
             text=_lbl(lang, "menu_delete"),

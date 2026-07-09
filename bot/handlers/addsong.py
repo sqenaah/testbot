@@ -57,7 +57,7 @@ async def cmd_addsong(message: types.Message, state: FSMContext):
     lang = await mongo.get_lang(user_id)
     await state.clear()
     await state.set_state(AddSong.waiting_audio)
-    await message.answer(t(lang, "addsong"), reply_markup=cancel_keyboard(lang))
+    await message.answer(t(lang, "addsong"), reply_markup=cancel_keyboard(lang, with_close=True))
 
 
 async def _safe_get_user_lang(user_id: int) -> str:
@@ -655,5 +655,5 @@ async def menu_addsong(call: types.CallbackQuery, state: FSMContext):
     lang = await mongo.get_lang(call.from_user.id)
     await state.clear()
     await state.set_state(AddSong.waiting_audio)
-    await call.message.edit_text(t(lang, "addsong"), reply_markup=cancel_keyboard(lang))
+    await call.message.edit_text(t(lang, "addsong"), reply_markup=cancel_keyboard(lang, with_close=True))
     await call.answer()

@@ -251,15 +251,56 @@ async def del_cancel(call: types.CallbackQuery):
 async def cmd_support(message: types.Message, state: FSMContext):
     await state.clear()
     lang = await mongo.get_lang(message.from_user.id)
-    await message.answer(t(lang, "support"), reply_markup=main_menu_keyboard(lang))
+    await _send_support(message.bot, message.chat.id, lang, message)
 
 
 @router.callback_query(lambda c: c.data == "menu:support")
 async def menu_support(call: types.CallbackQuery):
     lang = await mongo.get_lang(call.from_user.id)
-    await call.message.edit_text(t(lang, "support"),
-                                 reply_markup=main_menu_keyboard(lang))
+    # Inline messages can be replaced with a text edit, but since this
+    # screen now has a banner image attached, we delete the old message
+    # and send a fresh photo+text combo so the image actually appears.
+    try:
+        await call.message.delete()
+    except Exception:
+        pass
+    await _send_support(call.bot, call.message.chat.id, lang, None)
     await call.answer()
+
+
+# Public CDN URL for the support banner. Telegram will download and cache
+# it on Telegram's servers; we send it via ``send_photo`` so the caption
+# is rendered right under the image.
+_SUPPORT_BANNER_URL = "https://iili.io/C0xETap.jpg"
+
+
+async def _send_support(
+    bot: Bot,
+    chat_id: int,
+    lang: str,
+    reply_to: types.Message | None,
+) -> None:
+    """Render the support screen with the banner image attached."""
+    caption = t(lang, "support")
+    kb = main_menu_keyboard(lang)
+    try:
+        await bot.send_photo(
+            chat_id=chat_id,
+            photo=_SUPPORT_BANNER_URL,
+            caption=caption,
+            reply_markup=kb,
+            reply_to_message_id=reply_to.message_id if reply_to else None,
+        )
+    except Exception:
+        # Fall back to plain text if Telegram refuses the image (rate
+        # limits, network blip, etc.) — the user still gets the support
+        # info.
+        await bot.send_message(
+            chat_id=chat_id,
+            text=caption,
+            reply_markup=kb,
+            reply_to_message_id=reply_to.message_id if reply_to else None,
+        )
 
 
 @router.callback_query(lambda c: c.data == "menu:stats")
