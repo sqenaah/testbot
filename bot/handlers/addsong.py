@@ -119,6 +119,51 @@ async def receive_audio(message: types.Message, state: FSMContext, bot: Bot):
                          reply_markup=empty_keep_keyboard(lang, "title"))
 
 
+# ── 1b. Catch-all: any audio without an active state ─────
+#
+# When the user simply forwards a song or sends a voice message without
+# pressing ➕ Add first, we want the bot to behave as if they HAD pressed
+# the button. This handler runs only when no other state is active and
+# only on audio-shaped messages. It clears any unrelated state, then sets
+# AddSong.waiting_audio and re-dispatches the same payload into the
+# state-bound handler via a tiny inline branch.
+#
+# Why an inline branch (not a re-send): re-sending the same Telegram
+# media would require re-downloading the file, doubling the bandwidth
+# and risking a 'message is too old' error. Instead we just call the
+# same receive_audio() body with state already pre-set.
+
+@router.message(F.audio | F.voice | F.document)
+async def catch_all_audio(message: types.Message, state: FSMContext, bot: Bot):
+    # Ignore if we're already inside a meaningful state — other handlers
+    # (e.g. the YouTube flow) own the message in that case.
+    cur = await state.get_state()
+    if cur is not None:
+        return
+
+    audio = message.audio or message.voice or message.document
+    if audio is None:
+        return
+
+    # Reject obviously non-audio documents (images, archives).
+    if message.document is not None:
+        mime = (getattr(audio, "mime_type", "") or "").lower()
+        if not mime.startswith("audio/"):
+            return
+
+    if audio.file_size and audio.file_size > 50 * 1024 * 1024:
+        lang = await _safe_get_user_lang(message.from_user.id)
+        await message.answer(t(lang, "audio_too_big").format(
+            size=_fmt_size(audio.file_size)
+        ))
+        return
+
+    # Switch into the AddSong flow and let the state-bound handler do the
+    # rest of the work (ack message, title prompt, etc.).
+    await state.set_state(AddSong.waiting_audio)
+    await receive_audio(message, state, bot)
+
+
 # ── 2a. Title: text input ───────────────────────────────
 
 @router.message(AddSong.title_input)
