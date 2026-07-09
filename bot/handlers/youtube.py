@@ -150,7 +150,7 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
     await state.set_state("yt:done")
 
     try:
-        await _send_audio_to_user(bot, call.from_user.id, result)
+        sent_first = await _send_audio_to_user(bot, call.from_user.id, result)
     except Exception as e:
         await progress.edit_text(
             t(lang, "yt_err_generic").format(error=str(e)[:200]),
@@ -159,6 +159,12 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         await state.clear()
         await call.answer()
         return
+
+    # Remember the file_id so subsequent Save doesn't re-encode the file.
+    first_id = ""
+    if sent_first is not None and getattr(sent_first, "audio", None):
+        first_id = sent_first.audio.file_id
+    await state.update_data(yt_sent_file_id=first_id)
 
     await progress.edit_text(
         t(lang, "yt_done").format(title=result.title, artist=result.artist),
@@ -197,25 +203,32 @@ async def yt_save(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         await call.answer()
         return
 
-    result = luxsaver.AudioResult(
-        file_bytes=file_bytes,
-        title=title,
-        artist=artist,
-        file_name=file_name,
-        thumb_bytes=thumb_bytes,
-        mime_type=mime,
-    )
-    sent = await _send_audio_to_user(bot, call.from_user.id, result)
-    new_id = ""
-    if sent is not None and getattr(sent, "audio", None):
-        new_id = sent.audio.file_id
+    # Re-use the file_id that was already produced the first time we sent
+    # the audio to the user. Re-sending the same bytes is wasteful and the
+    # new upload might re-encode / strip metadata.
+    cached_id = data.get("yt_sent_file_id") or ""
+    if not cached_id:
+        # Edge case: yt_pick failed to send and only stored bytes (no file_id
+        # yet). Send once now and remember the id for future re-saves.
+        result = luxsaver.AudioResult(
+            file_bytes=file_bytes,
+            title=title,
+            artist=artist,
+            file_name=file_name,
+            thumb_bytes=thumb_bytes,
+            mime_type=mime,
+        )
+        sent = await _send_audio_to_user(bot, call.from_user.id, result)
+        cached_id = (sent.audio.file_id if sent and getattr(sent, "audio", None) else "")
+        if cached_id:
+            await state.update_data(yt_sent_file_id=cached_id)
 
     await mongo.append_song(call.from_user.id, {
         "title": title,
         "artist": artist,
         "original_name": file_name,
         "audio_bytes_size": len(file_bytes),
-        "file_id": new_id,
+        "file_id": cached_id,
     })
 
     await call.message.edit_text(
@@ -324,17 +337,21 @@ def _welcome(lang: str) -> str:
 
 
 async def _send_audio_to_user(bot: Bot, user_id: int, result: luxsaver.AudioResult):
-    """Send the LuxSaver payload to the user while preserving the original
-    filename and (where possible) the original metadata.
+    """Send the LuxSaver payload to the user, preserving the original file
+    bytes verbatim (no re-encoding, no tag re-write).
 
     Behaviour:
-      * If the title/artist are known AND the payload looks like a real
-        audio file (mp3/aac/m4a/opus) AND its size is within the 50 MB
-        audio-upload limit, send it via ``send_audio`` so it shows up with
-        proper title / artist / cover and a real filename in the player.
-      * Otherwise (very large file, missing metadata, unknown mime) fall
-        back to ``send_document`` so the user still receives an item with
-        its original filename and extension instead of an unnamed blob.
+      * If the payload is recognised as audio by mime AND fits within the
+        Bot API audio upload limit, send via ``send_audio`` so it shows up
+        as a proper audio track with the original title/performer (parsed
+        from LuxSaver's caption) and original cover thumbnail. Crucially we
+        pass ``title=`` and ``performer=`` so Telegram's player shows the
+        real song name and author — we do NOT mutate the file bytes
+        (no ID3 re-write happens here).
+      * If it doesn't look like audio (rare: ogg/opus wrapped weirdly), is
+        too large, or send_audio refuses it, fall back to ``send_document``
+        with the original filename so the user still gets a downloadable
+        file with its real extension.
     """
     payload = types.BufferedInputFile(result.file_bytes, filename=result.file_name)
     thumb = (
@@ -343,27 +360,27 @@ async def _send_audio_to_user(bot: Bot, user_id: int, result: luxsaver.AudioResu
     )
 
     looks_like_audio = bool(result.mime_type) and result.mime_type.startswith("audio/")
-    has_meta = bool(
-        result.title and result.title != "—"
-    ) and bool(
+    has_meta = bool(result.title and result.title != "—") and bool(
         result.artist and result.artist != "—"
     )
     fits_audio = len(result.file_bytes) <= _AUDIO_MAX_BYTES
 
-    if looks_like_audio and has_meta and fits_audio:
+    # 1) Preferred path: send as audio with the original metadata + thumb.
+    if looks_like_audio and fits_audio:
         try:
-            return await bot.send_audio(
-                chat_id=user_id,
-                audio=payload,
-                title=result.title,
-                performer=result.artist,
-                thumbnail=thumb,
-            )
+            kwargs = dict(audio=payload)
+            if has_meta:
+                kwargs["title"] = result.title
+                kwargs["performer"] = result.artist
+            if thumb:
+                kwargs["thumbnail"] = thumb
+            return await bot.send_audio(chat_id=user_id, **kwargs)
         except Exception:
             # aiogram rejects payloads that aren't real audio; fall through.
             pass
 
-    # Preserve the original filename by sending as a generic document.
+    # 2) Fallback: deliver the original file as a document so the user
+    # still gets the bytes with the real filename + cover thumb.
     return await bot.send_document(
         chat_id=user_id,
         document=payload,
