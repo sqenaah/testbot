@@ -238,3 +238,105 @@ def split_song_into_rows(items: List[Tuple[int, dict]], per_row: int = 2) -> Lis
     if row:
         rows.append(row)
     return rows
+
+
+# ── Playlist pagination ────────────────────────────────
+
+PLAYLIST_PAGE_SIZE = 10  # 5 rows × 2 songs = 10 songs per page
+
+
+def _truncate(text: str, limit: int) -> str:
+    text = (text or "—").strip()
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
+
+
+def playlist_page_keyboard(
+    lang: str,
+    page: int,
+    total_pages: int,
+    songs_on_page: List[dict],
+) -> InlineKeyboardMarkup:
+    """Deprecated — kept for backward compatibility. Use
+    :func:`rebuild_playlist_keyboard` instead, which builds the keyboard
+    directly from the full song list and a page index.
+    """
+    return rebuild_playlist_keyboard(lang, page, songs_on_page)
+
+
+def rebuild_playlist_keyboard(
+    lang: str,
+    page: int,
+    songs: List[dict],
+) -> InlineKeyboardMarkup:
+    """Build a complete inline keyboard for a single playlist page.
+
+    ``songs`` is the FULL list of songs in the user's playlist. ``page`` is
+    0-based. This function slices the list, builds the song buttons, and
+    adds the pagination / menu rows.
+    """
+    total = len(songs)
+    total_pages = max(1, (total + PLAYLIST_PAGE_SIZE - 1) // PLAYLIST_PAGE_SIZE)
+    page = max(0, min(page, total_pages - 1))
+
+    start = page * PLAYLIST_PAGE_SIZE
+    end = start + PLAYLIST_PAGE_SIZE
+    on_page = songs[start:end]
+
+    rows: List[List[InlineKeyboardButton]] = []
+
+    def _label(s: dict, display_index: int) -> str:
+        title = _truncate(s.get("title") or "—", 26)
+        artist = _truncate(s.get("artist") or "—", 18)
+        return f"▶️ {display_index}. {title} — {artist}"
+
+    # Song rows: 2 per row, callback = pl:play:<absolute-index>
+    for i in range(0, len(on_page), 2):
+        row: List[InlineKeyboardButton] = []
+        for j in range(i, min(i + 2, len(on_page))):
+            absolute_idx = start + j
+            row.append(InlineKeyboardButton(
+                text=_label(on_page[j], absolute_idx + 1),
+                callback_data=f"pl:play:{absolute_idx}",
+            ))
+        rows.append(row)
+
+    # Pagination row
+    if total_pages > 1:
+        nav: List[InlineKeyboardButton] = []
+        if page > 0:
+            nav.append(InlineKeyboardButton(
+                text="⬅️",
+                callback_data=f"pl:page:{page - 1}",
+            ))
+        nav.append(InlineKeyboardButton(
+            text=f"📄 {page + 1}/{total_pages}",
+            callback_data="pl:noop",
+        ))
+        if page < total_pages - 1:
+            nav.append(InlineKeyboardButton(
+                text="➡️",
+                callback_data=f"pl:page:{page + 1}",
+            ))
+        rows.append(nav)
+
+    # Trailing menu
+    rows.append([
+        InlineKeyboardButton(
+            text=_lbl(lang, "menu_addsong"),
+            callback_data="menu:addsong",
+        ),
+        InlineKeyboardButton(
+            text=_lbl(lang, "menu_delete"),
+            callback_data="menu:delete",
+        ),
+    ])
+    rows.append([
+        InlineKeyboardButton(
+            text=_lbl(lang, "menu_back"),
+            callback_data="menu:home",
+        ),
+    ])
+
+    return InlineKeyboardMarkup(inline_keyboard=rows)

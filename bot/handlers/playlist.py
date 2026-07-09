@@ -1,8 +1,15 @@
-"""Playlist views: list / delete / support / stats."""
+"""Playlist views: list / play / delete / support / stats.
+
+The playlist is presented as ONE message with inline buttons:
+  * Two songs per row, each button shows '<index>. <title> - <artist>'.
+  * A pagination row (⬅️ / page counter / ➡️) when more than one page.
+  * Tapping a song button sends the audio to the user as a real
+    ``send_audio`` (player + cover, no caption re-write).
+  * Tapping ⬅️ / ➡️ flips the page in-place.
+"""
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 from aiogram import Bot, F, Router, types
 from aiogram.filters import Command
@@ -14,7 +21,7 @@ from bot.handlers.ui import (
     delete_confirm_keyboard,
     delete_playlist_keyboard,
     main_menu_keyboard,
-    playlist_keyboard,
+    rebuild_playlist_keyboard,
 )
 from bot.texts import t
 
@@ -29,12 +36,14 @@ _stats = {
 }
 
 
+# ── Open playlist ───────────────────────────────────────
+
 @router.message(Command("myplaylist"))
 async def cmd_playlist(message: types.Message, state: FSMContext, bot: Bot):
     await state.clear()
     user_id = message.from_user.id
     lang = await mongo.get_lang(user_id)
-    await _send_playlist(message, user_id, lang, bot)
+    await _send_playlist_page(message, user_id, lang, page=0, bot=bot)
 
 
 @router.callback_query(lambda c: c.data == "menu:playlist")
@@ -42,141 +51,116 @@ async def menu_playlist(call: types.CallbackQuery, state: FSMContext, bot: Bot):
     await state.clear()
     user_id = call.from_user.id
     lang = await mongo.get_lang(user_id)
-    await _send_playlist(call.message, user_id, lang, bot)
+    await _send_playlist_page(call.message, user_id, lang, page=0, bot=bot,
+                              edit=True)
     await call.answer()
 
 
-async def _send_playlist(target, user_id: int, lang: str, bot: Bot):
+async def _send_playlist_page(
+    target,
+    user_id: int,
+    lang: str,
+    *,
+    page: int,
+    bot: Bot,
+    edit: bool = False,
+):
+    """Show one page of the user's playlist as inline buttons."""
     songs = await mongo.get_songs(user_id)
-
     if not songs:
         text = t(lang, "playlist_empty")
-        if isinstance(target, types.Message):
-            await target.answer(text, reply_markup=playlist_keyboard(lang, 0))
+        kb = main_menu_keyboard(lang)
+        if edit and isinstance(target, types.Message):
+            await target.edit_text(text, reply_markup=kb)
         else:
-            await target.edit_text(text, reply_markup=playlist_keyboard(lang, 0))
+            await target.answer(text, reply_markup=kb)
         return
 
-    # header
     header = t(lang, "playlist_header").format(count=len(songs))
-    if isinstance(target, types.Message):
-        await target.answer(header)
-    else:
-        await target.edit_text(header)
-
-    # send each song
-    for s in songs:
-        file_id = s.get("file_id") or ""
-        title = s.get("title") or "—"
-        artist = s.get("artist") or "—"
-        try:
-            if file_id:
-                await bot.send_audio(
-                    chat_id=user_id,
-                    audio=file_id,
-                    title=title,
-                    performer=artist,
-                )
-            else:
-                await bot.send_message(
-                    chat_id=user_id,
-                    text=f"🎶 {title}\n🎤 {artist}\n\n⚠️ {t(lang, 'stale')}",
-                )
-        except Exception:
-            await bot.send_message(
-                chat_id=user_id,
-                text=f"🎶 {title}\n🎤 {artist}\n\n⚠️ {t(lang, 'stale')}",
-            )
-
-    # close with a menu (reply to header message)
-    if isinstance(target, types.Message):
-        await target.answer(t(lang, "menu_back"),
-                            reply_markup=playlist_keyboard(lang, len(songs)))
-    else:
-        await target.answer(
-            t(lang, "menu_back"),
-            reply_markup=playlist_keyboard(lang, len(songs)),
+    # Page 0: include the intro line; subsequent pages: just the header.
+    if page == 0:
+        body = (
+            f"{t(lang, 'intro')}\n\n"
+            f"{header}\n\n"
+            f"{t(lang, 'playlist_hint')}"
         )
+    else:
+        body = header
+    kb = rebuild_playlist_keyboard(lang, page, songs)
 
+    if edit and isinstance(target, types.Message):
+        await target.edit_text(body, reply_markup=kb)
+    else:
+        await target.answer(body, reply_markup=kb)
+
+
+# ── Pagination handler ─────────────────────────────────
+
+@router.callback_query(lambda c: c.data and c.data.startswith("pl:page:"))
+async def playlist_page(call: types.CallbackQuery, state: FSMContext, bot: Bot):
+    lang = await mongo.get_lang(call.from_user.id)
+    try:
+        page = int(call.data.split(":")[2])
+    except (IndexError, ValueError):
+        await call.answer("⚠️", show_alert=True)
+        return
+    await _send_playlist_page(call.message, call.from_user.id, lang,
+                              page=page, bot=bot, edit=True)
+    await call.answer()
+
+
+@router.callback_query(lambda c: c.data == "pl:noop")
+async def playlist_noop(call: types.CallbackQuery):
+    # The page counter button is just a label — never trigger a real action.
+    await call.answer()
+
+
+# ── Play a single song ─────────────────────────────────
+
+@router.callback_query(lambda c: c.data and c.data.startswith("pl:play:"))
+async def playlist_play(call: types.CallbackQuery, bot: Bot):
+    lang = await mongo.get_lang(call.from_user.id)
+    user_id = call.from_user.id
+    try:
+        idx = int(call.data.split(":")[2])
+    except (IndexError, ValueError):
+        await call.answer("⚠️", show_alert=True)
+        return
+
+    songs = await mongo.get_songs(user_id)
+    if idx < 0 or idx >= len(songs):
+        await call.answer(t(lang, "delete_not_found"), show_alert=True)
+        return
+
+    s = songs[idx]
+    file_id = s.get("file_id") or ""
+    title = s.get("title") or "—"
+    artist = s.get("artist") or "—"
+
+    if not file_id:
+        await call.answer(t(lang, "stale"), show_alert=True)
+        return
+
+    try:
+        await bot.send_audio(
+            chat_id=user_id,
+            audio=file_id,
+            title=title,
+            performer=artist,
+        )
+        await call.answer("🎧")
+    except Exception as e:
+        log.warning("Failed to send audio for user=%s idx=%s: %s", user_id, idx, e)
+        await call.answer(t(lang, "stale"), show_alert=True)
+
+
+# ── Delete a song (from /deletesong) ────────────────────
 
 @router.message(Command("deletesong"))
 async def cmd_delete(message: types.Message, state: FSMContext):
     await state.clear()
     lang = await mongo.get_lang(message.from_user.id)
-    await _show_delete(message.message if hasattr(message, "message") else message, message.from_user.id, lang)
-
-
-# ── Owner-only stats + logs ────────────────────────────
-
-def _owner_only(message: types.Message) -> bool:
-    return bool(message.from_user and message.from_user.id == OWNER_ID)
-
-
-def record_download() -> None:
-    """Called by the YT flow after a successful send to the user."""
-    _stats["songs_downloaded"] += 1
-
-
-def record_edit() -> None:
-    """Called by addsong + yt:save when a song lands in the DB."""
-    _stats["songs_edited"] += 1
-
-
-def record_search() -> None:
-    """Called by the YT flow once a search query has been executed."""
-    _stats["youtube_searches"] += 1
-
-
-@router.message(Command("logs"))
-async def cmd_logs(message: types.Message):
-    """Send the full bot log file to the owner."""
-    if not _owner_only(message):
-        await message.answer("⛔")
-        return
-
-    log_path = BASE_DIR / "logs.txt"
-    if not log_path.exists():
-        await message.answer("⚠️ logs.txt not found — nothing has been logged yet.")
-        return
-
-    # Telegram caps a single document upload at 50 MB; we assume the log
-    # file stays well below that for normal bot operation.
-    await message.answer_document(
-        document=types.FSInputFile(str(log_path), filename="logs.txt"),
-        caption=f"📄 logs.txt · {log_path.stat().st_size // 1024} KB",
-    )
-
-
-@router.message(Command("stats"))
-async def cmd_stats(message: types.Message):
-    """Show concrete bot-wide counts to the owner."""
-    if not _owner_only(message):
-        await message.answer("⛔")
-        return
-
-    # user / playlist totals come from Mongo
-    try:
-        total_users = await mongo.users().count_documents({})
-        playlists_with_songs = await mongo.playlists().count_documents(
-            {"songs.0": {"$exists": True}}
-        )
-        total_songs = 0
-        async for doc in mongo.playlists().find({}, {"songs": 1}):
-            total_songs += len(doc.get("songs", []))
-    except Exception as e:
-        await message.answer(f"❌ Mongo error: {e}")
-        return
-
-    text = (
-        "📊 <b>Bot Stats</b>\n\n"
-        f"👥 Total users:        <b>{total_users}</b>\n"
-        f"📂 Playlists with songs: <b>{playlists_with_songs}</b>\n"
-        f"🎵 Total songs stored:  <b>{total_songs}</b>\n\n"
-        f"⬇️ Songs downloaded (LuxSaver): <b>{_stats['songs_downloaded']}</b>\n"
-        f"✏️ Songs edited / saved:        <b>{_stats['songs_edited']}</b>\n"
-        f"🔍 YouTube searches:            <b>{_stats['youtube_searches']}</b>\n"
-    )
-    await message.answer(text)
+    await _show_delete(message, message.from_user.id, lang)
 
 
 @router.callback_query(lambda c: c.data == "menu:delete")
@@ -261,6 +245,8 @@ async def del_cancel(call: types.CallbackQuery):
     await call.answer()
 
 
+# ── Support / stats (owner) ────────────────────────────
+
 @router.message(Command("support"))
 async def cmd_support(message: types.Message, state: FSMContext):
     await state.clear()
@@ -294,11 +280,81 @@ async def menu_share(call: types.CallbackQuery):
     await call.answer()
 
 
+# ── Stats helpers + owner-only commands ────────────────
+
+def _owner_only(message: types.Message) -> bool:
+    return bool(message.from_user and message.from_user.id == OWNER_ID)
+
+
+def record_download() -> None:
+    """Called by the YT flow after a successful send to the user."""
+    _stats["songs_downloaded"] += 1
+
+
+def record_edit() -> None:
+    """Called by addsong + yt:save when a song lands in the DB."""
+    _stats["songs_edited"] += 1
+
+
+def record_search() -> None:
+    """Called by the YT flow once a search query has been executed."""
+    _stats["youtube_searches"] += 1
+
+
+@router.message(Command("logs"))
+async def cmd_logs(message: types.Message):
+    """Send the full bot log file to the owner."""
+    if not _owner_only(message):
+        await message.answer("⛔")
+        return
+
+    log_path = BASE_DIR / "logs.txt"
+    if not log_path.exists():
+        await message.answer("⚠️ logs.txt not found — nothing has been logged yet.")
+        return
+
+    # Telegram caps a single document upload at 50 MB; we assume the log
+    # file stays well below that for normal bot operation.
+    await message.answer_document(
+        document=types.FSInputFile(str(log_path), filename="logs.txt"),
+        caption=f"📄 logs.txt · {log_path.stat().st_size // 1024} KB",
+    )
+
+
+@router.message(Command("stats"))
+async def cmd_stats(message: types.Message):
+    """Show concrete bot-wide counts to the owner."""
+    if not _owner_only(message):
+        await message.answer("⛔")
+        return
+
+    try:
+        total_users = await mongo.users().count_documents({})
+        playlists_with_songs = await mongo.playlists().count_documents(
+            {"songs.0": {"$exists": True}}
+        )
+        total_songs = 0
+        async for doc in mongo.playlists().find({}, {"songs": 1}):
+            total_songs += len(doc.get("songs", []))
+    except Exception as e:
+        await message.answer(f"❌ Mongo error: {e}")
+        return
+
+    text = (
+        "📊 <b>Bot Stats</b>\n\n"
+        f"👥 Total users:        <b>{total_users}</b>\n"
+        f"📂 Playlists with songs: <b>{playlists_with_songs}</b>\n"
+        f"🎵 Total songs stored:  <b>{total_songs}</b>\n\n"
+        f"⬇️ Songs downloaded (LuxSaver): <b>{_stats['songs_downloaded']}</b>\n"
+        f"✏️ Songs edited / saved:        <b>{_stats['songs_edited']}</b>\n"
+        f"🔍 YouTube searches:            <b>{_stats['youtube_searches']}</b>\n"
+    )
+    await message.answer(text)
+
+
 def _welcome(lang: str) -> str:
-    from bot.texts import t as _t
-    return _t(lang, "intro")
+    return t(lang, "intro")
 
 
 def _lbl(lang: str, key: str) -> str:
-    from bot.texts import t as _t
-    return _t(lang, key)
+    return t(lang, key)

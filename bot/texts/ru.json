@@ -58,6 +58,7 @@
 
   "playlist_empty": "📭 <b>Твой Playlist пуст</b>\n\n➕ Добавь свою первую песню",
   "playlist_header":"📋 <b>Твой Playlist</b> · 🎧 {count} песен",
+  "playlist_hint":  "👇 <b>Нажми на песню, чтобы получить её</b>\n\n<i>Перелистывай страницы кнопками ⬅️ / ➡️</i>",
   "delete_empty":   "📭 Нечего удалять",
   "delete_ask":     "🗑 <b>Какую песню удалить?</b>\n\n<i>Нажми на песню</i>",
   "delete_done":    "🗑 Удалено\n\n🎶 {title}\n🎤 {artist}",

@@ -58,6 +58,7 @@
 
   "playlist_empty": "📭 <b>Քո Playlist-ը դատարկ է</b>\n\n➕ Ավելացրու առաջին երգդ",
   "playlist_header":"📋 <b>Քո Playlist-ը</b> · 🎧 {count} երգ",
+  "playlist_hint":  "👇 <b>Սեղմիր երգի վրա, որպեսզի ստանաս այն</b>\n\n<i>Թերթիր էջերը ⬅️ / ➡️ կոճակներով</i>",
   "delete_empty":   "📭 Ոչինչ չկա ջնջելու",
   "delete_ask":     "🗑 <b>Որ երգը ջնջե՞մ</b>\n\n<i>Սեղմիր երգի վրա</i>",
   "delete_done":    "🗑 Ջնջվեց\n\n🎶 {title}\n🎤 {artist}",
