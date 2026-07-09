@@ -15,6 +15,7 @@ from aiogram.fsm.context import FSMContext
 
 from bot.core import fonts, id3_editor, mongo
 from bot.core.states import AddSong
+from bot.handlers.playlist import record_edit
 from bot.handlers.ui import (
     cancel_keyboard,
     empty_keep_keyboard,
@@ -449,6 +450,7 @@ async def _save_song(
         "cover_bytes_size": len(cover_bytes) if cover_bytes else 0,
         "file_id": new_id,
     })
+    record_edit()
     await state.clear()
 
     await target_msg.answer(

@@ -1,10 +1,14 @@
 """Playlist views: list / delete / support / stats."""
 from __future__ import annotations
 
+import logging
+from pathlib import Path
+
 from aiogram import Bot, F, Router, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 
+from bot.config import BASE_DIR, OWNER_ID
 from bot.core import mongo
 from bot.handlers.ui import (
     delete_confirm_keyboard,
@@ -15,6 +19,14 @@ from bot.handlers.ui import (
 from bot.texts import t
 
 router = Router(name="playlist")
+log = logging.getLogger("myplaylist")
+
+# Stats counters (kept in-memory; persists for the lifetime of the process).
+_stats = {
+    "songs_downloaded": 0,   # YT→LuxSaver downloads that reached the user
+    "songs_edited":     0,   # manual addsong / yt-edit that landed in DB
+    "youtube_searches": 0,   # /youtube queries executed
+}
 
 
 @router.message(Command("myplaylist"))
@@ -92,6 +104,79 @@ async def cmd_delete(message: types.Message, state: FSMContext):
     await state.clear()
     lang = await mongo.get_lang(message.from_user.id)
     await _show_delete(message.message if hasattr(message, "message") else message, message.from_user.id, lang)
+
+
+# ── Owner-only stats + logs ────────────────────────────
+
+def _owner_only(message: types.Message) -> bool:
+    return bool(message.from_user and message.from_user.id == OWNER_ID)
+
+
+def record_download() -> None:
+    """Called by the YT flow after a successful send to the user."""
+    _stats["songs_downloaded"] += 1
+
+
+def record_edit() -> None:
+    """Called by addsong + yt:save when a song lands in the DB."""
+    _stats["songs_edited"] += 1
+
+
+def record_search() -> None:
+    """Called by the YT flow once a search query has been executed."""
+    _stats["youtube_searches"] += 1
+
+
+@router.message(Command("logs"))
+async def cmd_logs(message: types.Message):
+    """Send the full bot log file to the owner."""
+    if not _owner_only(message):
+        await message.answer("⛔")
+        return
+
+    log_path = BASE_DIR / "logs.txt"
+    if not log_path.exists():
+        await message.answer("⚠️ logs.txt not found — nothing has been logged yet.")
+        return
+
+    # Telegram caps a single document upload at 50 MB; we assume the log
+    # file stays well below that for normal bot operation.
+    await message.answer_document(
+        document=types.FSInputFile(str(log_path), filename="logs.txt"),
+        caption=f"📄 logs.txt · {log_path.stat().st_size // 1024} KB",
+    )
+
+
+@router.message(Command("stats"))
+async def cmd_stats(message: types.Message):
+    """Show concrete bot-wide counts to the owner."""
+    if not _owner_only(message):
+        await message.answer("⛔")
+        return
+
+    # user / playlist totals come from Mongo
+    try:
+        total_users = await mongo.users().count_documents({})
+        playlists_with_songs = await mongo.playlists().count_documents(
+            {"songs.0": {"$exists": True}}
+        )
+        total_songs = 0
+        async for doc in mongo.playlists().find({}, {"songs": 1}):
+            total_songs += len(doc.get("songs", []))
+    except Exception as e:
+        await message.answer(f"❌ Mongo error: {e}")
+        return
+
+    text = (
+        "📊 <b>Bot Stats</b>\n\n"
+        f"👥 Total users:        <b>{total_users}</b>\n"
+        f"📂 Playlists with songs: <b>{playlists_with_songs}</b>\n"
+        f"🎵 Total songs stored:  <b>{total_songs}</b>\n\n"
+        f"⬇️ Songs downloaded (LuxSaver): <b>{_stats['songs_downloaded']}</b>\n"
+        f"✏️ Songs edited / saved:        <b>{_stats['songs_edited']}</b>\n"
+        f"🔍 YouTube searches:            <b>{_stats['youtube_searches']}</b>\n"
+    )
+    await message.answer(text)
 
 
 @router.callback_query(lambda c: c.data == "menu:delete")

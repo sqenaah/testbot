@@ -15,11 +15,20 @@ from bot.handlers import addsong, playlist, start_lang, youtube
 
 
 async def main() -> None:
+    from pathlib import Path
+    from bot.config import BASE_DIR
+
+    log_path = BASE_DIR / "logs.txt"
     logging.basicConfig(
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
         level=logging.INFO,
+        handlers=[
+            logging.FileHandler(log_path, encoding="utf-8"),
+            logging.StreamHandler(),
+        ],
     )
     log = logging.getLogger("myplaylist")
+    log.info("📝 Logging to %s", log_path)
 
     # Fail-fast on Mongo misconfig
     try:

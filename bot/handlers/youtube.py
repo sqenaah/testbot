@@ -10,6 +10,7 @@ from aiogram.fsm.context import FSMContext
 
 from bot.core import luxsaver, mongo, youtube
 from bot.core.states import AddSong
+from bot.handlers.playlist import record_download, record_edit, record_search
 from bot.handlers.ui import (
     cancel_keyboard,
     main_menu_keyboard,
@@ -62,6 +63,7 @@ async def universal_text(message: types.Message, state: FSMContext):
 
     try:
         results = await youtube.search_videos(query, max_results=6)
+        record_search()
     except Exception as e:
         await msg.edit_text(
             t(lang, "yt_err_generic").format(error=str(e)[:200])
@@ -151,6 +153,7 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
 
     try:
         sent_first = await _send_audio_to_user(bot, call.from_user.id, result)
+        record_download()
     except Exception as e:
         await progress.edit_text(
             t(lang, "yt_err_generic").format(error=str(e)[:200]),
@@ -230,6 +233,7 @@ async def yt_save(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         "audio_bytes_size": len(file_bytes),
         "file_id": cached_id,
     })
+    record_edit()
 
     await call.message.edit_text(
         t(lang, "yt_added").format(title=title, artist=artist),
@@ -310,6 +314,7 @@ async def yt_redownload(call: types.CallbackQuery, state: FSMContext):
     # player, not just a stale message.
     try:
         await _send_audio_to_user(call.bot, call.from_user.id, result)
+        record_download()
     except Exception:
         pass
 
