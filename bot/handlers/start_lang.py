@@ -86,6 +86,20 @@ async def settings_lang(call: types.CallbackQuery):
     await call.answer()
 
 
+# Back-button on the language picker. Returns to main menu (no-op without
+# explicit handler caused the "не работает" bug the user reported).
+@router.callback_query(lambda c: c.data == "settings:back")
+async def settings_back(call: types.CallbackQuery, state: FSMContext):
+    await state.clear()
+    lang = await mongo.get_lang(call.from_user.id)
+    text = (
+        f"{_welcome_greeting(lang)}\n\n"
+        f"{t(lang, 'ask_pick_action')}"
+    )
+    await call.message.edit_text(text, reply_markup=main_menu_keyboard(lang))
+    await call.answer()
+
+
 @router.callback_query(lambda c: c.data in ("lang:ru", "lang:hy"))
 async def language_chosen(call: types.CallbackQuery, state: FSMContext):
     user_id = call.from_user.id
