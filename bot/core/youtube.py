@@ -8,7 +8,7 @@ import yt_dlp
 
 
 def _search(query: str, max_results: int) -> List[Dict]:
-    """Blocking call to yt-dlp's YoutubeSearch."""
+    """Blocking yt-dlp search executed in a worker thread."""
     opts = {
         "quiet": True,
         "no_warnings": True,
@@ -16,11 +16,10 @@ def _search(query: str, max_results: int) -> List[Dict]:
         "skip_download": True,
         "noplaylist": True,
     }
-    # yt-dlp 2025 needs the ytsearch prefix on the URL itself
     search_url = f"ytsearch{max_results}:{query}"
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(search_url, download=False)
-    entries = info.get("entries", []) if info else []
+    entries = (info or {}).get("entries", []) or []
     return [e for e in entries if e]
 
 
@@ -37,10 +36,11 @@ async def search_videos(query: str, max_results: int = 5) -> List[Dict]:
         if not vid:
             continue
         results.append({
-            "id": vid,
-            "title": e.get("title", "—"),
-            "url": f"https://www.youtube.com/watch?v={vid}",
+            "id":       vid,
+            "title":    e.get("title", "—"),
+            "url":      f"https://www.youtube.com/watch?v={vid}",
             "duration": e.get("duration"),
-            "channel": e.get("channel") or e.get("uploader") or "—",
+            "channel":  e.get("channel") or e.get("uploader") or "—",
+            "thumbnail": e.get("thumbnails", [{}])[-1].get("url") if e.get("thumbnails") else None,
         })
     return results

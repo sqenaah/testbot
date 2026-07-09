@@ -1,4 +1,6 @@
 """Locale loader. Caches JSON files in memory."""
+from __future__ import annotations
+
 import json
 from pathlib import Path
 from typing import Dict
@@ -24,12 +26,12 @@ def get_texts(lang: str) -> dict:
 
 
 def t(lang: str, key: str, **kwargs) -> str:
-    """Get a translated string, with safe fallback."""
+    """Get a translated string with safe fallback."""
     texts = get_texts(lang)
     raw = texts.get(key) or get_texts(DEFAULT_LANG).get(key, key)
     try:
         return raw.format(**kwargs)
-    except (KeyError, IndexError):
+    except (KeyError, IndexError, ValueError):
         return raw
 
 

@@ -1,5 +1,6 @@
-python-telegram-bot
-pymongo==4.8.0
-mutagen==1.47.0
-telethon==1.44.0
-yt-dlp==2026.07.04
+aiogram>=3.15,<4
+yt-dlp>=2025.1,<2027
+motor>=3.6,<4
+pymongo>=4.9,<5
+telethon>=1.40,<2
+mutagen>=1.47,<2

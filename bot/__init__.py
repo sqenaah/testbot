@@ -1,2 +1,2 @@
-"""MyPlaylist Bot — modular structure."""
-__version__ = "2.0.0"
+"""MyPlaylist Bot — aiogram 3 + MongoDB + Telethon."""
+__version__ = "3.0.0"

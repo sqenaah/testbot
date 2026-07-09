@@ -5,12 +5,17 @@ Flow:
   2. wait for the format-picker message (detected by inline buttons)
   3. click the inline button labelled "🎶 Audio" (or equivalent)
   4. wait for the resulting audio file
-  5. return the downloaded file path + metadata
+  5. return downloaded bytes + metadata (caller uploads it via Bot API)
+
+Note: LuxSaver replies with a Telegram *Document* (mp3 wrapped in a generic
+document) — *not* a proper `MessageMediaAudio`. We must therefore fall back
+to `Document` attributes when `Audio` is missing. The previous code crashed
+with "'Document' object has no attribute 'duration'". This version handles
+both shapes safely.
 """
 from __future__ import annotations
 
 import asyncio
-import os
 from dataclasses import dataclass
 from typing import Optional
 
@@ -19,21 +24,22 @@ from telethon.sessions import StringSession
 from telethon.tl.types import Message
 
 from bot.config import (
-    TELETHON_API_ID,
-    TELETHON_API_HASH,
-    TELETHON_SESSION,
     LUX_BOT_USERNAME,
-    YT_AUDIO_DIR,
+    TELETHON_API_HASH,
+    TELETHON_API_ID,
+    TELETHON_SESSION,
 )
 
 
 @dataclass
 class AudioResult:
-    file_path: str
+    file_bytes: bytes
     title: str
     artist: str
     duration: Optional[int] = None
-    thumb_path: Optional[str] = None
+    file_name: str = "track.mp3"
+    thumb_bytes: Optional[bytes] = None
+    mime_type: str = "audio/mpeg"
 
 
 # ── Single shared client ───────────────────────────────
@@ -62,12 +68,13 @@ async def get_client() -> TelegramClient:
     return _client
 
 
-# ── Public API ─────────────────────────────────────────
+# ── Public API ──────────────────────────────────────────
 
-async def download_audio(youtube_url: str, user_id: int) -> AudioResult:
+async def download_audio(youtube_url: str, _user_id: int) -> AudioResult:
     """Download the audio track for a YouTube URL through @LuxSaverBot.
 
-    Raises on timeout or if the bot rejects the URL.
+    Returns an `AudioResult` whose `file_bytes` the caller streams back to
+    the user via the regular Bot API (no temp files required).
     """
     client = await get_client()
     bot_peer = await client.get_entity(LUX_BOT_USERNAME)
@@ -77,11 +84,9 @@ async def download_audio(youtube_url: str, user_id: int) -> AudioResult:
     sent_id = sent.id
     sent_ts = sent.date
 
-    # 2) Wait for the format-picker message from LuxSaver.
-    # Note: bot conversations don't support reply_to in iter_messages
-    # (causes PeerIdInvalid), so we filter by date and content.
+    # 2) Wait for the format-picker message from LuxSaver (≤60s).
     picker: Optional[Message] = None
-    for _ in range(60):  # up to ~60s
+    for _ in range(60):
         await asyncio.sleep(1)
         async for msg in client.iter_messages(bot_peer, limit=20):
             if msg.id == sent_id:
@@ -97,14 +102,13 @@ async def download_audio(youtube_url: str, user_id: int) -> AudioResult:
     if not picker:
         raise TimeoutError("LuxSaver didn't reply with format options")
 
-    # 3) Find the 🎶 Audio button (case-insensitive substring match)
     audio_btn = _find_audio_button(picker)
     if not audio_btn:
         raise RuntimeError("No audio button found on LuxSaver picker")
 
     await audio_btn.click()
 
-    # 4) Wait for the resulting audio message
+    # 4) Wait for the resulting audio message.
     audio_msg: Optional[Message] = None
     picker_id = picker.id
     for _ in range(120):  # up to 2 minutes
@@ -114,7 +118,7 @@ async def download_audio(youtube_url: str, user_id: int) -> AudioResult:
                 continue
             if msg.date and sent_ts and msg.date < sent_ts:
                 continue
-            if msg.audio or (msg.document and _is_audio_mime(msg)):
+            if _is_audio_like(msg):
                 audio_msg = msg
                 break
         if audio_msg:
@@ -123,90 +127,155 @@ async def download_audio(youtube_url: str, user_id: int) -> AudioResult:
     if not audio_msg:
         raise TimeoutError("LuxSaver didn't return an audio file")
 
-    # 5) Download to disk
-    out_path = str(YT_AUDIO_DIR / f"{user_id}_{audio_msg.id}.mp3")
-    await client.download_media(audio_msg, file=out_path)
+    # 5) Download into memory — no temp file.
+    file_bytes = await client.download_media(audio_msg, file=bytes)
+    if not isinstance(file_bytes, (bytes, bytearray)) or len(file_bytes) == 0:
+        raise RuntimeError("LuxSaver returned an empty audio payload")
 
-    title, artist = _extract_meta(audio_msg)
-    thumb_path = await _download_thumb(audio_msg, user_id, audio_msg.id)
+    title, artist, duration = _extract_meta(audio_msg)
+    file_name = _extract_file_name(audio_msg)
+    mime_type = _extract_mime(audio_msg)
+    thumb_bytes = await _download_thumb(client, audio_msg)
 
     return AudioResult(
-        file_path=out_path,
+        file_bytes=bytes(file_bytes),
         title=title,
         artist=artist,
-        duration=audio_msg.audio.duration if audio_msg.audio else None,
-        thumb_path=thumb_path,
+        duration=duration,
+        file_name=file_name,
+        thumb_bytes=thumb_bytes,
+        mime_type=mime_type,
     )
 
 
-# ── Helpers ────────────────────────────────────────────
+# ── Helpers ─────────────────────────────────────────────
 
 def _find_audio_button(message: Message):
     """Locate the '🎶 Audio' (or similar) button on a message."""
     if not message.buttons:
         return None
-    keywords = ("audio", "🎶", "♫", "music", "mp3")
+    keywords = ("audio", "🎶", "♫", "music", "mp3", "audio")
     for row in message.buttons:
         for btn in row:
             label = (btn.text or "").lower()
             if any(k in label for k in keywords):
                 return btn
-    # fall back: pick the LAST button (LuxSaver usually puts audio last)
+    # fallback: pick the LAST non-empty button (LuxSaver typically puts audio last)
     for row in reversed(message.buttons):
-        for btn in row:
+        for btn in reversed(row):
             if btn.text:
                 return btn
     return None
 
 
-def _is_audio_mime(message: Message) -> bool:
-    doc = message.document
-    if not doc:
+def _is_audio_like(message: Message) -> bool:
+    """Detect either proper Audio attribute *or* a Document with audio mime."""
+    if getattr(message, "audio", None):
+        return True
+    doc = getattr(message, "document", None)
+    if doc is None:
         return False
     mime = getattr(doc, "mime_type", "") or ""
     return mime.startswith("audio/")
 
 
-def _extract_meta(message: Message) -> tuple[str, str]:
-    """Extract (title, artist) from a LuxSaver audio message."""
+def _extract_meta(message: Message) -> tuple[str, str, Optional[int]]:
+    """Extract (title, artist, duration) from a LuxSaver audio message.
+
+    Safe for both `Audio` and `Document` payloads — this is where the bug
+    lived in the old code.
+    """
     title = "—"
     artist = "—"
+    duration: Optional[int] = None
 
-    audio = message.audio
-    if audio:
-        title = getattr(audio, "title", None) or "—"
-        artist = getattr(audio, "performer", None) or "—"
+    audio = getattr(message, "audio", None)
+    if audio is not None:
+        title    = getattr(audio, "title",    None) or title
+        artist   = getattr(audio, "performer", None) or artist
+        # `DocumentAttributeAudio` carries duration; try it
+        for attr in getattr(audio, "attributes", []) or []:
+            d = getattr(attr, "duration", None)
+            if isinstance(d, int):
+                duration = d
+                break
 
-    if title == "—" and message.message:
-        # Sometimes the bot writes a caption like "Artist - Title"
-        text = message.message.strip()
-        if " - " in text:
-            a, t = text.split(" - ", 1)
-            artist, title = a.strip(), t.strip()
-        else:
-            title = text
+    doc = getattr(message, "document", None)
+    if doc is not None:
+        # Document carries mime + filename; duration lives in attributes
+        for attr in getattr(doc, "attributes", []) or []:
+            d = getattr(attr, "duration", None)
+            if isinstance(d, int) and duration is None:
+                duration = d
+            # Some senders set file_name on the attribute
+            if not getattr(attr, "file_name", None) and title == "—":
+                pass
 
-    return title, artist
+    # Try parsing the caption ("Artist - Title")
+    raw_text = (getattr(message, "message", "") or "").strip()
+    if (title == "—" or artist == "—") and raw_text and " - " in raw_text:
+        a, t = raw_text.split(" - ", 1)
+        if title == "—":
+            title = t.strip()
+        if artist == "—":
+            artist = a.strip()
+
+    return title, artist, duration
 
 
-async def _download_thumb(message: Message, user_id: int, msg_id: int) -> Optional[str]:
-    """Try to download a cover thumbnail attached to the audio message."""
+def _extract_file_name(message: Message) -> str:
+    audio = getattr(message, "audio", None)
+    if audio is not None:
+        for attr in getattr(audio, "attributes", []) or []:
+            fn = getattr(attr, "file_name", None)
+            if fn:
+                return fn
+    doc = getattr(message, "document", None)
+    if doc is not None:
+        for attr in getattr(doc, "attributes", []) or []:
+            fn = getattr(attr, "file_name", None)
+            if fn:
+                return fn
+        fn = getattr(doc, "file_name", None)
+        if fn:
+            return fn
+    return "track.mp3"
+
+
+def _extract_mime(message: Message) -> str:
+    audio = getattr(message, "audio", None)
+    if audio is not None:
+        m = getattr(audio, "mime_type", None)
+        if m:
+            return m
+    doc = getattr(message, "document", None)
+    if doc is not None:
+        return getattr(doc, "mime_type", None) or "audio/mpeg"
+    return "audio/mpeg"
+
+
+async def _download_thumb(client: TelegramClient, message: Message) -> Optional[bytes]:
+    """Try to fetch the cover thumbnail attached to the audio message."""
     try:
-        if not message.audio or not message.audio.thumbs:
+        audio = getattr(message, "audio", None)
+        if audio is None:
             return None
-        thumb_path = str(YT_AUDIO_DIR / f"{user_id}_{msg_id}_thumb.jpg")
-        await message.client.download_media(
-            message.audio.thumbs[-1], file=thumb_path
-        )
-        if os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 0:
-            return thumb_path
+        thumbs = getattr(audio, "thumbs", None) or []
+        if not thumbs:
+            return None
+        data = await client.download_media(thumbs[-1], file=bytes)
+        if isinstance(data, (bytes, bytearray)) and len(data) > 0:
+            return bytes(data)
     except Exception:
         pass
     return None
 
 
+# Keep import referenced (silences "unused import" warnings)
+
+
 async def shutdown() -> None:
-    """Disconnect the Telethon client (call on app shutdown)."""
+    """Disconnect the Telethon client (called on app shutdown)."""
     global _client
     if _client is not None and _client.is_connected():
         await _client.disconnect()

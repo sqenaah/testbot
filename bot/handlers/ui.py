@@ -1,0 +1,213 @@
+"""UI helpers — keep keyboards and 'pretty' layouts in one place."""
+from __future__ import annotations
+
+from typing import Iterable, List, Optional, Tuple
+
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+)
+
+from bot.texts import t
+
+
+# ── Wrapper used everywhere in the bot ─────────────────
+
+def _lbl(lang: str, key: str) -> str:
+    return t(lang, key)
+
+
+# ── Top-level keyboard builders ─────────────────────────
+
+def main_menu_keyboard(lang: str) -> InlineKeyboardMarkup:
+    """Main menu: 2-column grid of big inline buttons."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text=_lbl(lang, "menu_youtube"),  callback_data="menu:youtube"),
+            InlineKeyboardButton(text=_lbl(lang, "menu_addsong"),  callback_data="menu:addsong"),
+        ],
+        [
+            InlineKeyboardButton(text=_lbl(lang, "menu_playlist"), callback_data="menu:playlist"),
+            InlineKeyboardButton(text=_lbl(lang, "menu_delete"),   callback_data="menu:delete"),
+        ],
+        [
+            InlineKeyboardButton(text=_lbl(lang, "menu_settings"), callback_data="menu:settings"),
+            InlineKeyboardButton(text=_lbl(lang, "menu_support"),  callback_data="menu:support"),
+        ],
+        [
+            InlineKeyboardButton(text=_lbl(lang, "menu_stats"),    callback_data="menu:stats"),
+            InlineKeyboardButton(text=_lbl(lang, "menu_share"),    callback_data="menu:share"),
+        ],
+    ])
+
+
+def playlist_keyboard(lang: str, count: int) -> InlineKeyboardMarkup:
+    """Same as main menu but the playlist button shows the count."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text=_lbl(lang, "menu_playlist_count").format(count=count),
+                callback_data="menu:playlist",
+            ),
+        ],
+        [
+            InlineKeyboardButton(text=_lbl(lang, "menu_youtube"),  callback_data="menu:youtube"),
+            InlineKeyboardButton(text=_lbl(lang, "menu_addsong"),  callback_data="menu:addsong"),
+        ],
+        [
+            InlineKeyboardButton(text=_lbl(lang, "menu_settings"), callback_data="menu:settings"),
+            InlineKeyboardButton(text=_lbl(lang, "menu_support"),  callback_data="menu:support"),
+        ],
+    ])
+
+
+def settings_keyboard(lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=_lbl(lang, "settings_language"), callback_data="settings:lang")],
+        [
+            InlineKeyboardButton(text=_lbl(lang, "menu_back"),   callback_data="menu:home"),
+            InlineKeyboardButton(text=_lbl(lang, "menu_close"),  callback_data="action:cancel"),
+        ],
+    ])
+
+
+def language_keyboard(current: str) -> InlineKeyboardMarkup:
+    flag_ru = "✅ " if current == "ru" else ""
+    flag_hy = "✅ " if current == "hy" else ""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text=f"{flag_ru}🇷🇺 Русский", callback_data="lang:ru"),
+            InlineKeyboardButton(text=f"{flag_hy}🇦🇲 Հայերեն", callback_data="lang:hy"),
+        ],
+        [
+            InlineKeyboardButton(text="🔙 Back", callback_data="settings:back"),
+        ],
+    ])
+
+
+def yt_pick_keyboard(lang: str, results: Iterable[dict]) -> InlineKeyboardMarkup:
+    rows: List[List[InlineKeyboardButton]] = []
+    rows.append([
+        InlineKeyboardButton(
+            text=_lbl(lang, "yt_more"),
+            callback_data="yt:more",
+        )
+    ])
+    rows.append([
+        InlineKeyboardButton(
+            text=_lbl(lang, "menu_back"),
+            callback_data="menu:home",
+        )
+    ])
+    rows.append([])
+    # Build result buttons (one per row).
+    buttons: List[List[InlineKeyboardButton]] = []
+    for i, r in enumerate(results, start=1):
+        dur = _fmt_duration(r.get("duration"))
+        ch = r.get("channel") or "—"
+        title = (r.get("title") or "—")[:48]
+        text = f"🎬 {i}. {title}  ·  {ch}"
+        if dur:
+            text += f"  ·  ⏱ {dur}"
+        buttons.append([
+            InlineKeyboardButton(text=text, callback_data=f"yt:pick:{r['id']}")
+        ])
+    rows.extend(buttons[:8])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def yt_done_keyboard(lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text=_lbl(lang, "yt_add"),        callback_data="yt:save"),
+            InlineKeyboardButton(text=_lbl(lang, "yt_edit"),       callback_data="yt:edit"),
+        ],
+        [
+            InlineKeyboardButton(text=_lbl(lang, "yt_redownload"),  callback_data="yt:redownload"),
+            InlineKeyboardButton(text=_lbl(lang, "menu_back"),      callback_data="yt:cancel"),
+        ],
+    ])
+
+
+def confirm_keyboard(lang: str, yes_cb: str, no_cb: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text=_lbl(lang, "save_yes"), callback_data=yes_cb),
+            InlineKeyboardButton(text=_lbl(lang, "save_no"),  callback_data=no_cb),
+        ],
+    ])
+
+
+def delete_playlist_keyboard(lang: str, songs: List[dict]) -> InlineKeyboardMarkup:
+    buttons: List[List[InlineKeyboardButton]] = []
+    for i, s in enumerate(songs):
+        title = (s.get("title") or "—")[:32]
+        artist = (s.get("artist") or "—")[:24]
+        buttons.append([
+            InlineKeyboardButton(
+                text=f"🗑 {title} — {artist}",
+                callback_data=f"del:ask:{i}",
+            )
+        ])
+    buttons.append([
+        InlineKeyboardButton(text=_lbl(lang, "menu_back"), callback_data="menu:home"),
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def delete_confirm_keyboard(lang: str, index: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text=_lbl(lang, "delete_yes"),
+                                 callback_data=f"del:do:{index}"),
+            InlineKeyboardButton(text=_lbl(lang, "delete_no"),
+                                 callback_data="del:cancel"),
+        ],
+    ])
+
+
+def yt_back_keyboard(lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=_lbl(lang, "menu_back"),
+                              callback_data="menu:home")],
+    ])
+
+
+def cancel_keyboard(lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text=_lbl(lang, "menu_back"),
+                                 callback_data="menu:home"),
+            InlineKeyboardButton(text=_lbl(lang, "menu_close"),
+                                 callback_data="action:cancel"),
+        ],
+    ])
+
+
+def home_keyboard(lang: str) -> InlineKeyboardMarkup:
+    return main_menu_keyboard(lang)
+
+
+# ── Misc utilities ──────────────────────────────────────
+
+def _fmt_duration(d) -> str:
+    if not isinstance(d, (int, float)) or d <= 0:
+        return ""
+    d = int(d)
+    m, s = divmod(d, 60)
+    h, m = divmod(m, 60)
+    if h:
+        return f"{h}:{m:02}:{s:02}"
+    return f"{m}:{s:02}"
+
+
+def split_song_into_rows(items: List[Tuple[int, dict]], per_row: int = 2) -> List[List[InlineKeyboardButton]]:
+    rows: List[List[InlineKeyboardButton]] = []
+    row: List[InlineKeyboardButton] = []
+    for idx, _ in items:
+        if len(row) >= per_row:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return rows
