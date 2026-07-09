@@ -13,6 +13,7 @@ from bot.core.states import AddSong
 from bot.handlers.playlist import record_download, record_edit, record_search
 from bot.handlers.ui import (
     cancel_keyboard,
+    empty_keep_keyboard,
     main_menu_keyboard,
     yt_done_keyboard,
     yt_pick_keyboard,
@@ -45,12 +46,15 @@ async def menu_youtube(call: types.CallbackQuery, state: FSMContext):
 
 # ── User typed a search query ──────────────────────────
 
-@router.message(lambda m: True)
+@router.message(F.text, lambda m: True)
 async def universal_text(message: types.Message, state: FSMContext):
+    """Catch-all for plain text input. Only runs when we are in the
+    'yt:waiting_query' state — otherwise returns immediately so it never
+    steals messages from other flows (e.g. addsong title input).
+    """
     cur_state = await state.get_state()
     if cur_state != "yt:waiting_query":
-        # unrelated text — drop
-        return
+        return  # not our concern; let aiogram try other routers / states
 
     user_id = message.from_user.id
     lang = await mongo.get_lang(user_id)
@@ -267,7 +271,6 @@ async def yt_edit(call: types.CallbackQuery, state: FSMContext):
         yt_file_name=data.get("yt_file_name"),
         yt_thumb_bytes=data.get("yt_thumb_bytes"),
     )
-    from bot.handlers.ui import empty_keep_keyboard
     await call.message.edit_text(t(lang, "ask_title"),
                                  reply_markup=empty_keep_keyboard(lang, "title"))
     await call.answer()
