@@ -5,12 +5,11 @@ __pycache__/
 .venv/
 venv/
 
-# Env
-.env
-
 # Local data
 downloads/
 covers/
+yt_audio/
+yt_covers/
 *.mp3
 *.jpg
 *.jpeg

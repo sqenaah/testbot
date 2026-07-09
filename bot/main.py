@@ -13,7 +13,7 @@ from telegram.ext import (
 
 from bot import handlers
 from bot.config import BOT_TOKEN
-from bot.core import mongo
+from bot.core import mongo, luxsaver
 
 
 def build_app():
@@ -26,10 +26,18 @@ def build_app():
     app.add_handler(CommandHandler("deletesong", handlers.commands.deletesong))
     app.add_handler(CommandHandler("support",    handlers.commands.support))
     app.add_handler(CommandHandler("lang",       handlers.commands.lang))
+    app.add_handler(CommandHandler("youtube",    handlers.youtube_flow.youtube_cmd))
 
     # ── Callbacks ───────────────────────────────────
+    # language switcher (matches before menu callbacks)
     app.add_handler(CallbackQueryHandler(handlers.callbacks.lang_callback,   pattern="^lang_"))
+    # main menu (YouTube / addsong / etc.)
+    app.add_handler(CallbackQueryHandler(handlers.callbacks.menu_callback,  pattern="^menu_"))
+    # YT flow
+    app.add_handler(CallbackQueryHandler(handlers.youtube_flow.handle_yt_callback, pattern="^yt_"))
+    # delete
     app.add_handler(CallbackQueryHandler(handlers.callbacks.delete_callback, pattern="^delete_"))
+    # save
     app.add_handler(CallbackQueryHandler(handlers.callbacks.save_callback,   pattern="^save_"))
 
     # ── Messages ────────────────────────────────────
@@ -56,6 +64,12 @@ def main() -> None:
         raise
 
     app = build_app()
+
+    # Disconnect Telethon on shutdown
+    async def _on_shutdown(_app):
+        await luxsaver.shutdown()
+    app.post_shutdown = _on_shutdown
+
     log.info("🔥 MyPlaylist Bot läuft!")
     app.run_polling()
 

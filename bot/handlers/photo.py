@@ -1,9 +1,16 @@
-"""Photo handler — final step: download audio, embed tags, ask to save."""
+"""Photo handler — final step: download audio, embed tags, ask to save.
+
+Two entry modes:
+  * normal — user uploaded a song, then sent a photo as cover art.
+  * edit_mode (YouTube flow) — user already has a file on disk, we skip
+    the cover-art step and go straight to confirm.
+"""
 from __future__ import annotations
 
 import os
+import shutil
 
-from telegram import InputFile, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
 from telegram.ext import ContextTypes
 
 from bot.config import COVERS_DIR, DOWNLOADS_DIR
@@ -20,7 +27,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     lang = mongo.get_lang(user_id)
 
-    # ── Cover ─────────────────────────────────────────
+    # ── Cover from photo ──────────────────────────────
     photo = update.message.photo[-1]
     photo_file = await context.bot.get_file(photo.file_id)
     cover_path = str(COVERS_DIR / f"{user_id}.jpg")
@@ -29,8 +36,13 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # ── Audio ─────────────────────────────────────────
     safe_name = data["file_name"].replace("/", "_")
     audio_path = str(DOWNLOADS_DIR / f"{user_id}_{safe_name}")
-    tg_audio = await context.bot.get_file(data["file_id"])
-    await tg_audio.download_to_drive(audio_path)
+
+    if data.get("edit_mode") and data.get("audio_path"):
+        # Already on disk from the YouTube flow; just move/copy to the canonical spot
+        shutil.copy(data["audio_path"], audio_path)
+    else:
+        tg_audio = await context.bot.get_file(data["file_id"])
+        await tg_audio.download_to_drive(audio_path)
 
     # ── Embed ID3 tags ────────────────────────────────
     id3_editor.apply_tags(audio_path, data["title"], data["artist"], cover_path)

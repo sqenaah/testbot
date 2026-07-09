@@ -1,8 +1,12 @@
-"""Slash commands: /start /addsong /myplaylist /deletesong /support /lang."""
+"""Slash commands: /start /addsong /myplaylist /deletesong /support /lang /youtube.
+
+Also builds the persistent main menu.
+"""
 from __future__ import annotations
 
 import asyncio
 import os
+
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -20,27 +24,55 @@ from bot.texts import t
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
-    await update.message.reply_text(t(mongo.get_lang(user_id), "start"))
+
+    if not mongo.has_user(user_id):
+        # brand-new user — language picker first
+        await _send_language_picker(update, context, is_first_time=True)
+        return
+
+    await update.message.reply_text(
+        t(mongo.get_lang(user_id), "start"),
+        reply_markup=_main_menu_keyboard(user_id),
+    )
 
 
-# ── /lang ──────────────────────────────────────────────
+# ── /lang — send a NEW message (do not edit) ──────────
 
 async def lang(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _send_language_picker(update, context, is_first_time=False)
+
+
+async def _send_language_picker(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                                 is_first_time: bool):
     user_id = update.effective_user.id
-    keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton(
-            t(mongo.get_lang(user_id), "lang_ru"),
-            callback_data="lang_ru",
-        ),
-        InlineKeyboardButton(
-            t(mongo.get_lang(user_id), "lang_hy"),
-            callback_data="lang_hy",
-        ),
-    ]])
-    await update.message.reply_text(
-        t(mongo.get_lang(user_id), "lang_prompt"),
-        reply_markup=keyboard,
-    )
+    # current language for label localisation
+    cur = mongo.get_lang(user_id)
+    keyboard = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                t(cur, "lang_ru"),
+                callback_data="lang_ru",
+            ),
+            InlineKeyboardButton(
+                t(cur, "lang_hy"),
+                callback_data="lang_hy",
+            ),
+        ]
+    ])
+    text_key = "start_first_time_prompt" if is_first_time else "lang_prompt"
+    await update.message.reply_text(t(cur, text_key), reply_markup=keyboard)
+
+
+def _main_menu_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    """Persistent menu attached under the start screen."""
+    lang = mongo.get_lang(user_id)
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📥 YouTube", callback_data="menu_youtube")],
+        [InlineKeyboardButton("➕ " + t(lang, "addsong").lstrip("➕ "), callback_data="menu_addsong")],
+        [InlineKeyboardButton("📋 /myplaylist",   callback_data="menu_myplaylist")],
+        [InlineKeyboardButton("🗑 /deletesong",   callback_data="menu_deletesong")],
+        [InlineKeyboardButton("🆘 " + t(lang, "support").split("\n")[0], callback_data="menu_support")],
+    ])
 
 
 # ── /addsong ───────────────────────────────────────────
@@ -107,9 +139,9 @@ async def myplaylist(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not audio_path or not os.path.exists(audio_path):
             return
 
-        thumb_ctx = {}
+        kwargs = {}
         if cover_path and os.path.exists(cover_path):
-            thumb_ctx["thumbnail"] = InputFile(open(cover_path, "rb"), filename="cover.jpg")
+            kwargs["thumbnail"] = InputFile(open(cover_path, "rb"), filename="cover.jpg")
 
         with open(audio_path, "rb") as af:
             sent = await update.message.reply_audio(
@@ -118,7 +150,7 @@ async def myplaylist(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 performer=song["artist"],
                 read_timeout=60,
                 write_timeout=60,
-                **thumb_ctx,
+                **kwargs,
             )
 
         mongo.update_file_id(user_id, song["title"], song["artist"], sent.audio.file_id)

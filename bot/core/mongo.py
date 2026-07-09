@@ -50,6 +50,11 @@ def playlists() -> Collection:
 
 # ── Users / language ────────────────────────────────────
 
+def has_user(user_id: int) -> bool:
+    """True only if the user has explicitly chosen a language before."""
+    return users().count_documents({"_id": user_id, "lang": {"$in": list(SUPPORTED_LANGS)}}) > 0
+
+
 def get_lang(user_id: int) -> str:
     doc = users().find_one({"_id": user_id}, {"lang": 1})
     if doc and doc.get("lang") in SUPPORTED_LANGS:

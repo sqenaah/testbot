@@ -1,10 +1,11 @@
-"""Text handler — drives the state machine for title, artist, font choice."""
+"""Text handler — drives the state machine for title, artist, font, and the YouTube flow."""
 from __future__ import annotations
 
 from telegram import Update
 from telegram.ext import ContextTypes
 
 from bot.core import fonts, mongo, states
+from bot.handlers import youtube_flow
 from bot.texts import t
 
 
@@ -13,7 +14,15 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data = states.get(user_id)
     step = data.get("step", "")
 
-    if not data or step not in ("title", "title_font", "artist", "artist_font"):
+    if not data:
+        return
+
+    # ── YouTube flow first (it owns the input) ─────────
+    if step.startswith("yt_"):
+        await youtube_flow.handle_yt_text(update, context, user_id, data)
+        return
+
+    if step not in ("title", "title_font", "artist", "artist_font"):
         return
 
     text = update.message.text.strip()

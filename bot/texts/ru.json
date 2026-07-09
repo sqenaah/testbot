@@ -1,5 +1,8 @@
 {
-  "start": "💜 Привет, я MyPlaylist Bot\n\n🎵 Изменяй название песни, исполнителя и обложку\n📂 Создавай свой плейлист\n\n➕ /addsong\n📋 /myplaylist\n🗑 /deletesong\n🌍 /lang\n🆘 /support",
+  "start_first_time_prompt": "🌍 Выбери язык",
+  "start_choose_lang": "Сначала выбери язык.",
+
+  "start": "💜 Привет, я MyPlaylist Bot\n\n🎵 Изменяй название песни, исполнителя и обложку\n📂 Создавай свой плейлист\n\n📥 Скачать песню из YouTube — /youtube\n➕ Или скинь песню сразу — /addsong\n📋 Твой Playlist — /myplaylist\n🗑 Удалить песню — /deletesong\n🆘 Поддержка — /support\n\n🌐 Сменить язык — /lang",
   "addsong": "➕ Отправь песню или голосовое сообщение 🎵",
   "need_addsong": "➕ Чтобы добавить песню, сначала напиши /addsong",
   "ask_title": "🎶 Название песни?",
@@ -20,9 +23,24 @@
   "delete_done": "🗑 «{title} — {artist}» удалена из плейлиста.",
   "delete_not_found": "⚠️ Песня не найдена.",
   "support": "🆘 По техническим вопросам напишите владельцу бота:\n\n@mlonn1",
+
   "lang_prompt": "🌍 Выбери язык.",
   "lang_changed": "✅ Язык изменён на Русский 🇷🇺",
   "lang_ru": "🇷🇺 Русский",
   "lang_hy": "🇦🇲 Հայերեն",
-  "stale": "⚠️"
+  "stale": "⚠️",
+
+  "yt_ask_query": "🔎 Напиши название песни, и я поищу её в YouTube.\n\nЧтобы вернуться, нажми ⬅️ Назад",
+  "yt_back": "⬅️ Назад",
+  "yt_searching": "🔍 Ищу в YouTube…",
+  "yt_no_results": "😔 Ничего не нашлось. Попробуй другое название.",
+  "yt_pick_one": "🎬 Выбери вариант:",
+  "yt_downloading": "⏳ Скачиваю аудио…",
+  "yt_done": "🎧 Готово. Добавить в Playlist или хочешь отредактировать?",
+  "yt_add": "➕ Добавить",
+  "yt_edit": "✏️ Редактировать",
+  "yt_err_format": "❌ Не удалось найти кнопку «Аудио» в боте.",
+  "yt_err_timeout": "⌛ Время вышло, попробуй ещё раз.",
+  "yt_err_generic": "❌ Ошибка: {error}",
+  "yt_added": "✅ Песня добавлена в Playlist."
 }
