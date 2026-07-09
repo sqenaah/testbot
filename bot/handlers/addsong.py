@@ -1,8 +1,26 @@
-"""Add-song flow: receive audio → title → artist → photo → save.
+"""Add-song flow: receive audio → title → artist → photo → preview + buttons.
 
-The flow exposes a pair of skip-buttons under every prompt so the user
-can either leave the field empty or keep whatever metadata already exists
-in the uploaded audio / Telegram attachment.
+After the user finishes title/artist/photo we DON'T auto-save to the
+playlist. Instead we send the finished track as a single Telegram audio
+message (player + cover) WITH two inline buttons underneath:
+
+  ➕ Add to my Playlist   — persists the song to Mongo
+  ✏️ Edit                — re-opens the title/artist/photo flow
+
+This matches the user's request: 'bot should not add it automatically;
+instead show two buttons under the song'.
+
+Design notes
+------------
+* The original Telegram audio's thumbnail is downloaded ONCE at receive
+  time and stashed in FSM state. When the user later picks ♾️ Keep as-is
+  for the cover, we reuse those bytes — no white thumbnail, no broken
+  re-fetch.
+* The final audio message carries a `reply_markup` directly (aiogram
+  supports this for send_audio / send_document). The buttons live on the
+  audio message itself, not on a separate text bubble.
+* Each button click operates on the song that was last sent for the
+  user. The state stores a small "pending song" envelope.
 """
 from __future__ import annotations
 
@@ -17,6 +35,7 @@ from bot.core import fonts, id3_editor, mongo
 from bot.core.states import AddSong
 from bot.handlers.playlist import record_edit
 from bot.handlers.ui import (
+    add_or_edit_keyboard,
     cancel_keyboard,
     empty_keep_keyboard,
     main_menu_keyboard,
@@ -77,6 +96,55 @@ def _original_artist(audio) -> str:
     return getattr(audio, "performer", None) or ""
 
 
+async def _fetch_telegram_thumb(bot: Bot, file_id: str) -> Optional[bytes]:
+    """Best-effort download of a Telegram audio file's thumbnail.
+
+    Telegram Audio objects expose a ``thumbnail`` field that's a
+    ``PhotoSize``. We can't re-fetch it via ``get_file(file_id)`` because
+    that file_id refers to the *audio*, not to the cover photo. So we
+    only return bytes that we already captured at receive time (see
+    ``_capture_audio_thumb``). The function is a no-op fallback kept for
+    API symmetry.
+    """
+    return None
+
+
+async def _capture_audio_thumb(bot: Bot, audio) -> Optional[bytes]:
+    """Download the cover photo of a Telegram Audio attachment.
+
+    Telegram attaches the cover as a ``PhotoSize`` inside ``audio.thumb``
+    (or ``audio.thumbs``). The file_id of that photo can be re-fetched via
+    ``bot.download_file`` *if* you have a file_path — and we get that from
+    ``bot.get_file(thumb.file_id)``. This is the only way to recover the
+    original cover; if the audio was a generic ``Document`` with no
+    thumbnail, we return None and the user must upload a cover manually.
+    """
+    if audio is None:
+        return None
+    # Try the modern thumbs[] first, then the legacy thumb field.
+    thumbs = []
+    if getattr(audio, "thumbs", None):
+        thumbs = list(audio.thumbs) or []
+    elif getattr(audio, "thumb", None):
+        thumbs = [audio.thumb]
+    if not thumbs:
+        return None
+    # Pick the biggest thumb.
+    thumb = max(thumbs, key=lambda t: getattr(t, "file_size", 0) or 0)
+    file_id = getattr(thumb, "file_id", None)
+    if not file_id:
+        return None
+    try:
+        file_info = await bot.get_file(file_id)
+        if not file_info.file_path:
+            return None
+        buf = io.BytesIO()
+        await bot.download_file(file_info.file_path, buf)
+        return buf.getvalue() or None
+    except Exception:
+        return None
+
+
 # ── 1. Receive audio file ───────────────────────────────
 
 @router.message(AddSong.waiting_audio, F.audio | F.voice | F.document)
@@ -106,12 +174,18 @@ async def receive_audio(message: types.Message, state: FSMContext, bot: Bot):
     else:
         ack = t(lang, "audio_received_unknown_duration").format(i_name=name)
 
+    # Capture the original cover (if Telegram already had one on the
+    # Audio object) so ♾️ Keep as-is on the photo step can reuse it.
+    orig_cover = await _capture_audio_thumb(bot, audio)
+
     await state.update_data(
         file_id=audio.file_id,
         file_name=getattr(audio, "file_name", None) or f"{message.from_user.id}.mp3",
         # Snapshot the original metadata so "keep as-is" can restore it.
         orig_title=_original_title(audio),
         orig_artist=_original_artist(audio),
+        # Stored cover bytes (from the original Telegram attachment, if any).
+        orig_cover=orig_cover,
     )
     await state.set_state(AddSong.title_input)
     await message.answer(ack)
@@ -120,23 +194,11 @@ async def receive_audio(message: types.Message, state: FSMContext, bot: Bot):
 
 
 # ── 1b. Catch-all: any audio without an active state ─────
-#
-# When the user simply forwards a song or sends a voice message without
-# pressing ➕ Add first, we want the bot to behave as if they HAD pressed
-# the button. This handler runs only when no other state is active and
-# only on audio-shaped messages. It clears any unrelated state, then sets
-# AddSong.waiting_audio and re-dispatches the same payload into the
-# state-bound handler via a tiny inline branch.
-#
-# Why an inline branch (not a re-send): re-sending the same Telegram
-# media would require re-downloading the file, doubling the bandwidth
-# and risking a 'message is too old' error. Instead we just call the
-# same receive_audio() body with state already pre-set.
 
 @router.message(F.audio | F.voice | F.document)
 async def catch_all_audio(message: types.Message, state: FSMContext, bot: Bot):
     # Ignore if we're already inside a meaningful state — other handlers
-    # (e.g. the YouTube flow) own the message in that case.
+    # own the message in that case.
     cur = await state.get_state()
     if cur is not None:
         return
@@ -145,7 +207,6 @@ async def catch_all_audio(message: types.Message, state: FSMContext, bot: Bot):
     if audio is None:
         return
 
-    # Reject obviously non-audio documents (images, archives).
     if message.document is not None:
         mime = (getattr(audio, "mime_type", "") or "").lower()
         if not mime.startswith("audio/"):
@@ -158,8 +219,6 @@ async def catch_all_audio(message: types.Message, state: FSMContext, bot: Bot):
         ))
         return
 
-    # Switch into the AddSong flow and let the state-bound handler do the
-    # rest of the work (ack message, title prompt, etc.).
     await state.set_state(AddSong.waiting_audio)
     await receive_audio(message, state, bot)
 
@@ -277,7 +336,13 @@ async def _download_any_image(message: types.Message, bot: Bot) -> Optional[byte
     return None
 
 
-async def _finalize_with_cover(message: types.Message, state: FSMContext, cover_bytes: bytes):
+async def _finalize_with_cover(
+    message: types.Message,
+    state: FSMContext,
+    cover_bytes: bytes,
+    *,
+    via_callback: bool = False,
+):
     user_id = message.from_user.id
     lang = await _safe_get_user_lang(user_id)
     data = await state.get_data()
@@ -289,18 +354,20 @@ async def _finalize_with_cover(message: types.Message, state: FSMContext, cover_
         await state.clear()
         return
 
-    await _save_song(user_id, lang, data, title, artist, cover_bytes, message, state)
+    # Same code path as the skip-button variants, but with user-supplied
+    # cover bytes. We pass message=message so any answer goes to the user.
+    await _send_preview(user_id, lang, data, title, artist, cover_bytes,
+                        bot=message.bot, ack_target=message, state=state,
+                        via_callback=via_callback)
 
 
 # ── 5. Skip-buttons for title / artist / photo ──────────
 
 @router.callback_query(lambda c: c.data and c.data.startswith("edit:skip:"))
 async def skip_field(call: types.CallbackQuery, state: FSMContext, bot: Bot):
-    """Handle 'empty' / 'keep' buttons for every prompt field."""
     user_id = call.from_user.id
     lang = await _safe_get_user_lang(user_id)
     parts = (call.data or "").split(":")
-    # shape: ['edit', 'skip', 'empty'|'keep', 'title'|'artist'|'photo']
     if len(parts) != 4:
         await call.answer("⚠️", show_alert=True)
         return
@@ -316,11 +383,9 @@ async def skip_field(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         await _skip_title(call, state, lang, data, cur_state, action)
     elif field == "artist":
         await _skip_artist(call, state, lang, data, cur_state, action)
-    else:  # photo
+    else:
         await _skip_photo(call, state, lang, data, cur_state, action, bot)
 
-
-# ── helpers per field ───────────────────────────────────
 
 async def _skip_title(call, state, lang, data, cur_state, action):
     if cur_state != AddSong.title_input.state:
@@ -332,7 +397,7 @@ async def _skip_title(call, state, lang, data, cur_state, action):
         await state.set_state(AddSong.artist_input)
         await call.message.answer(t(lang, "ask_artist"),
                                   reply_markup=empty_keep_keyboard(lang, "artist"))
-    else:  # keep
+    else:
         orig = (data.get("orig_title") or "").strip() or "—"
         await state.update_data(title=orig, title_font_num=1)
         await call.message.edit_text(t(lang, "title_kept").format(value=orig))
@@ -352,7 +417,7 @@ async def _skip_artist(call, state, lang, data, cur_state, action):
         await state.set_state(AddSong.photo)
         await call.message.answer(t(lang, "ask_photo"),
                                   reply_markup=empty_keep_keyboard(lang, "photo"))
-    else:  # keep
+    else:
         orig = (data.get("orig_artist") or "").strip() or "—"
         await state.update_data(artist=orig, artist_font_num=1)
         await call.message.edit_text(t(lang, "artist_kept").format(value=orig))
@@ -376,66 +441,63 @@ async def _skip_photo(call, state, lang, data, cur_state, action, bot):
 
     if action == "empty":
         await call.message.edit_text(t(lang, "photo_empty"))
-        await _save_song(call.from_user.id, lang, data, title, artist, b"", call.message, state,
-                         via_callback=True)
-    else:  # keep
-        # Use whatever cover thumbnail Telegram already had on the audio,
-        # so the saved song keeps its original artwork.
+        await _send_preview(
+            call.from_user.id, lang, data, title, artist, b"",
+            bot=bot, ack_target=call.message, state=state, via_callback=True,
+        )
+    else:
         await call.message.edit_text(t(lang, "photo_kept"))
-        try:
-            thumb = await _grab_existing_thumb(call.bot, data.get("file_id"))
-        except Exception:
-            thumb = None
-        await _save_song(call.from_user.id, lang, data, title, artist, thumb or b"",
-                         call.message, state, via_callback=True)
+        # Prefer the cover we captured at receive time, fall back to
+        # whatever is in state.
+        cover = data.get("orig_cover") or b""
+        await _send_preview(
+            call.from_user.id, lang, data, title, artist, cover,
+            bot=bot, ack_target=call.message, state=state, via_callback=True,
+        )
     await call.answer()
 
 
-async def _grab_existing_thumb(bot: Bot, file_id: Optional[str]) -> Optional[bytes]:
-    """Try to fetch the cover that Telegram already stored on the original
-    audio file (works for properly tagged Telegram Audio attachments)."""
-    if not file_id:
-        return None
-    try:
-        file = await bot.get_file(file_id)
-        buf = io.BytesIO()
-        await bot.download_file(file.file_path, buf)
-        return buf.getvalue()
-    except Exception:
-        return None
+# ── 6. Build & send the preview audio WITH inline buttons ───
 
-
-# ── 6. Final save ───────────────────────────────────────
-
-async def _save_song(
+async def _send_preview(
     user_id: int,
     lang: str,
     data: dict,
     title: str,
     artist: str,
     cover_bytes: bytes,
-    target_msg: types.Message,
-    state: FSMContext,
     *,
+    bot: Bot,
+    ack_target: types.Message,
+    state: FSMContext,
     via_callback: bool = False,
 ):
-    # download the original audio into bytes
+    """Build the final audio payload and send it with the add/edit buttons.
+
+    Steps:
+      1. Download the original audio bytes.
+      2. If we have title/artist/cover, rewrite ID3 tags.
+      3. send_audio (with reply_markup=AddOrEdit keyboard) so the user
+         gets a single message that is BOTH the player AND the action
+         menu. No extra text bubble.
+      4. Remember the new file_id in FSM state so subsequent
+         `add:confirm` / `add:edit` callbacks can re-use it.
+    """
+    # 1) Download original audio bytes.
     try:
         audio_buf = io.BytesIO()
-        audio_info = await target_msg.bot.get_file(data["file_id"])
-        await target_msg.bot.download_file(audio_info.file_path, audio_buf)
+        audio_info = await bot.get_file(data["file_id"])
+        await bot.download_file(audio_info.file_path, audio_buf)
         audio_bytes = audio_buf.getvalue()
+        if not audio_bytes:
+            raise RuntimeError("empty audio bytes")
+        duration_sec = int(audio_info.file_size and 0 or 0)  # Telegram doesn't expose duration via get_file
     except Exception:
-        if via_callback:
-            await target_msg.answer(t(lang, "stale"))
-        else:
-            await target_msg.answer(t(lang, "stale"))
+        await ack_target.answer(t(lang, "stale"))
         await state.clear()
         return
 
-    # Rewrite ID3 only if we actually have a title/artist AND a cover to
-    # embed. If the user kept everything 'as-is' or chose 'empty', we leave
-    # the file bytes alone (the original file is preserved verbatim).
+    # 2) Optional ID3 rewrite. Skip if the user left title/artist empty.
     has_title = bool(title and title != "—")
     has_artist = bool(artist and artist != "—")
     if has_title and has_artist and cover_bytes:
@@ -446,22 +508,12 @@ async def _save_song(
         except Exception:
             pass
 
-    # dup check (only when both fields are non-empty so we don't dedupe on "" )
-    if has_title and has_artist and await mongo.has_song(user_id, title, artist):
-        await target_msg.answer(
-            t(lang, "duplicate").format(title=title, artist=artist),
-            reply_markup=main_menu_keyboard(lang),
-        )
-        await state.clear()
-        return
-
-    # Upload back to Telegram so we get a stable file_id.
+    # 3) Re-upload as audio WITH reply_markup so the buttons sit on the
+    #    player message itself.
     file_name = data.get("file_name", "track.mp3")
-    doc_buf = io.BytesIO(audio_bytes)
-    doc_buf.name = file_name
     audio_payload = types.BufferedInputFile(audio_bytes, filename=file_name)
 
-    send_kwargs = dict(audio=audio_payload)
+    send_kwargs: dict = dict(audio=audio_payload)
     if has_title:
         send_kwargs["title"] = title
     if has_artist:
@@ -471,42 +523,132 @@ async def _save_song(
             cover_bytes, filename="cover.jpg"
         )
 
+    kb = add_or_edit_keyboard(lang)
+
     try:
-        sent = await target_msg.bot.send_audio(
-            chat_id=user_id, **send_kwargs
+        sent = await bot.send_audio(
+            chat_id=user_id, reply_markup=kb, **send_kwargs
         )
+        new_id = sent.audio.file_id if sent and getattr(sent, "audio", None) else ""
     except Exception:
         # aiogram rejects payloads that aren't real audio; fall back to doc.
-        sent = await target_msg.bot.send_document(
+        sent = await bot.send_document(
             chat_id=user_id,
             document=audio_payload,
+            reply_markup=kb,
             thumbnail=types.BufferedInputFile(cover_bytes, filename="cover.jpg")
             if cover_bytes else None,
         )
+        new_id = (sent.document.file_id if sent and getattr(sent, "document", None) else "")
 
-    new_id = (sent.audio.file_id if sent and getattr(sent, "audio", None)
-              else (sent.document.file_id if sent and getattr(sent, "document", None) else ""))
+    # 4) Stash the pending song envelope in FSM state. The button
+    #    handlers will use this for save / re-edit.
+    await state.update_data(
+        pending_song={
+            "title": title or "—",
+            "artist": artist or "—",
+            "original_name": file_name,
+            "file_id": new_id,
+            "has_title": has_title,
+            "has_artist": has_artist,
+        }
+    )
+    # We do NOT clear the state here — the add/edit buttons need it.
+    # They will clear it on success / cancellation.
+    await state.set_state(AddSong.confirm)
 
-    await mongo.append_song(user_id, {
-        "title": title or "—",
-        "artist": artist or "—",
-        "original_name": file_name,
-        "audio_bytes_size": len(audio_bytes),
-        "cover_bytes_size": len(cover_bytes) if cover_bytes else 0,
-        "file_id": new_id,
-    })
-    record_edit()
-    await state.clear()
 
-    await target_msg.answer(
-        t(lang, "song_saved").format(
-            title=title or "—", artist=artist or "—"
-        ),
+# ── 7. Buttons under the preview audio ──────────────────
+
+@router.callback_query(
+    lambda c: c.data in ("add:confirm", "add:edit", "add:cancel"),
+    AddSong.confirm,
+)
+async def preview_buttons(call: types.CallbackQuery, state: FSMContext, bot: Bot):
+    lang = await _safe_get_user_lang(call.from_user.id)
+    data = await state.get_data()
+    pending = data.get("pending_song") or {}
+    if not pending:
+        await call.answer(t(lang, "stale"), show_alert=True)
+        return
+
+    if call.data == "add:confirm":
+        # 1) Duplicate check (only if both fields are meaningful).
+        if (pending.get("has_title") and pending.get("has_artist")
+                and await mongo.has_song(
+                    call.from_user.id, pending["title"], pending["artist"]
+                )):
+            await call.message.edit_reply_markup(reply_markup=None)
+            await call.message.answer(
+                t(lang, "duplicate").format(
+                    title=pending["title"], artist=pending["artist"]
+                ),
+                reply_markup=main_menu_keyboard(lang),
+            )
+            await state.clear()
+            await call.answer()
+            return
+
+        # 2) Persist to Mongo.
+        await mongo.append_song(call.from_user.id, {
+            "title": pending["title"],
+            "artist": pending["artist"],
+            "original_name": pending.get("original_name", "track.mp3"),
+            "audio_bytes_size": 0,  # we don't keep the full bytes in state
+            "file_id": pending.get("file_id", ""),
+        })
+        record_edit()
+
+        # 3) Strip the buttons from the audio message and confirm.
+        try:
+            await call.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await call.message.answer(
+            t(lang, "song_saved").format(
+                title=pending["title"], artist=pending["artist"]
+            ),
+            reply_markup=main_menu_keyboard(lang),
+        )
+        await state.clear()
+        await call.answer(t(lang, "ok"))
+        return
+
+    if call.data == "add:edit":
+        # Re-open the title/artist/photo flow with the previously chosen
+        # values pre-loaded into raw fields. We keep file_id / cover in
+        # state so the user can press ♾️ Keep as-is again and get the
+        # same cover.
+        await state.update_data(
+            title_raw=pending["title"] if pending.get("has_title") else "",
+            artist_raw=pending["artist"] if pending.get("has_artist") else "",
+        )
+        await state.set_state(AddSong.title_input)
+        try:
+            await call.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await call.message.answer(
+            t(lang, "ask_title"),
+            reply_markup=empty_keep_keyboard(lang, "title"),
+        )
+        await call.answer()
+        return
+
+    # add:cancel
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await call.message.answer(
+        t(lang, "cancelled"),
         reply_markup=main_menu_keyboard(lang),
     )
+    await state.clear()
+    await call.answer()
 
 
-# ── 7. Menu callback ────────────────────────────────────
+# ── 8. Menu callback ────────────────────────────────────
 
 @router.callback_query(lambda c: c.data and c.data.startswith("menu:addsong"))
 async def menu_addsong(call: types.CallbackQuery, state: FSMContext):

@@ -184,6 +184,46 @@ def cancel_keyboard(lang: str) -> InlineKeyboardMarkup:
     ])
 
 
+def add_or_edit_keyboard(lang: str) -> InlineKeyboardMarkup:
+    """Buttons that live under the preview audio.
+
+    They are attached to the audio message itself (via reply_markup on
+    send_audio), so the user sees:
+
+      ▶️ Track
+      ┌─────────────────────────────┐
+      │ 🎧 title — artist  🔊 3:45  │
+      │ ┌──────────────────────────┐ │
+      │ │    ▶  ⏸  ⏭  ⏮          │ │
+      │ └──────────────────────────┘ │
+      └─────────────────────────────┘
+      ┌──────────────────────────────┐
+      │ ➕ Add  │  ✏️ Edit           │
+      └──────────────────────────────┘
+      ┌──────────────────────────────┐
+      │ ❌ Cancel                    │
+      └──────────────────────────────┘
+    """
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text=_lbl(lang, "add_to_playlist"),
+                callback_data="add:confirm",
+            ),
+            InlineKeyboardButton(
+                text=_lbl(lang, "add_edit"),
+                callback_data="add:edit",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=_lbl(lang, "add_cancel"),
+                callback_data="add:cancel",
+            ),
+        ],
+    ])
+
+
 def empty_keep_keyboard(lang: str, field: str) -> InlineKeyboardMarkup:
     """Two buttons under every 'enter X' prompt.
 

@@ -1,8 +1,19 @@
-"""YouTube → LuxSaver flow, rewritten on aiogram 3."""
-from __future__ import annotations
+"""YouTube → LuxSaver flow, rewritten on aiogram 3.
 
-import io
-import re
+After LuxSaver returns the audio bytes we send ONE message:
+
+    [ 🎧 audio player + cover ]   ← single Telegram audio
+    [ ➕ Add  │ ✏️ Edit ]          ← inline buttons UNDER the audio
+    [ ❌ Cancel ]
+
+The audio IS the action menu — no separate text bubble, no separate
+'yt_done' screen. The user either:
+  * taps ➕ Add  → song lands in their playlist,
+  * taps ✏️ Edit → switches to the AddSong flow with the LuxSaver
+    caption pre-filled, or
+  * taps ❌ Cancel → discard the song, back to main menu.
+"""
+from __future__ import annotations
 
 from aiogram import Bot, F, Router, types
 from aiogram.filters import Command
@@ -12,10 +23,10 @@ from bot.core import luxsaver, mongo, youtube
 from bot.core.states import AddSong
 from bot.handlers.playlist import record_download, record_edit, record_search
 from bot.handlers.ui import (
+    add_or_edit_keyboard,
     cancel_keyboard,
     empty_keep_keyboard,
     main_menu_keyboard,
-    yt_done_keyboard,
     yt_pick_keyboard,
 )
 from bot.texts import t
@@ -48,13 +59,9 @@ async def menu_youtube(call: types.CallbackQuery, state: FSMContext):
 
 @router.message(F.text, lambda m: True)
 async def universal_text(message: types.Message, state: FSMContext):
-    """Catch-all for plain text input. Only runs when we are in the
-    'yt:waiting_query' state — otherwise returns immediately so it never
-    steals messages from other flows (e.g. addsong title input).
-    """
     cur_state = await state.get_state()
     if cur_state != "yt:waiting_query":
-        return  # not our concern; let aiogram try other routers / states
+        return  # not our concern; let other routers / states handle it
 
     user_id = message.from_user.id
     lang = await mongo.get_lang(user_id)
@@ -116,17 +123,13 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         await call.answer(t(lang, "yt_no_results"), show_alert=True)
         return
 
+    # Show a 'downloading…' status. We edit it to 'stale' at the end so
+    # the audio message is the only thing on the user's screen.
     progress = await call.message.edit_text(t(lang, "yt_progress_title"))
-
-    async def _bar_callback(pct: int) -> None:
-        """Hook left in place in case LuxSaver emits progress events later."""
-        pass
 
     await state.set_state("yt:downloading")
 
     try:
-        # Pass the YouTube uploader name through so luxsaver can use it
-        # as an artist fallback if the LuxSaver reply carries no caption.
         result = await luxsaver.download_audio(
             picked["url"],
             call.from_user.id,
@@ -154,6 +157,8 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         await call.answer()
         return
 
+    # Stash the song in FSM state so the add/edit/cancel buttons can act
+    # on it without re-running LuxSaver.
     await state.update_data(
         yt_file_bytes=result.file_bytes,
         yt_file_name=result.file_name,
@@ -166,8 +171,14 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
     )
     await state.set_state("yt:done")
 
+    # Send ONE audio message with the add/edit/cancel buttons attached.
+    # If we can, we send as audio (player + cover). If not, we fall back
+    # to send_document but STILL attach the same keyboard, so the UX is
+    # consistent.
     try:
-        sent_first = await _send_audio_to_user(bot, call.from_user.id, result)
+        sent = await _send_audio_with_actions(
+            bot, call.from_user.id, result, lang,
+        )
         record_download()
     except Exception as e:
         await progress.edit_text(
@@ -178,21 +189,22 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         await call.answer()
         return
 
-    # Remember the file_id so subsequent Save doesn't re-encode the file.
+    # Remember the file_id the first time around.
     first_id = ""
-    if sent_first is not None and getattr(sent_first, "audio", None):
-        first_id = sent_first.audio.file_id
+    if sent is not None and getattr(sent, "audio", None):
+        first_id = sent.audio.file_id
+    elif sent is not None and getattr(sent, "document", None):
+        first_id = sent.document.file_id
     await state.update_data(yt_sent_file_id=first_id)
 
-    # The audio was already delivered to the user as a single
-    # ``send_audio`` message (player + cover). Now show the action menu.
+    # Replace the progress text with a short status that points to the
+    # audio message above. The actual buttons are on the audio itself.
     await progress.edit_text(
-        t(lang, "yt_done").format(
+        t(lang, "yt_done_inline").format(
             title=result.title,
             artist=result.artist,
             duration=_fmt_dur(result.duration),
-        ),
-        reply_markup=yt_done_keyboard(lang),
+        )
     )
     await call.answer()
 
@@ -213,98 +225,101 @@ def _back(lang: str):
     return home_keyboard(lang)
 
 
-# ── "Save to playlist" from YT flow ────────────────────
+# ── Buttons UNDER the YouTube audio ────────────────────
+#
+# We reuse the same add/edit/cancel callbacks as the AddSong flow. The
+# only difference is that AddSong reads 'pending_song' from state while
+# YT reads 'yt_title_raw' / 'yt_file_bytes' / etc. So we add two thin
+# wrappers here that translate YT state into the same Mongo write.
 
-@router.callback_query(lambda c: c.data == "yt:save")
-async def yt_save(call: types.CallbackQuery, state: FSMContext, bot: Bot):
+@router.callback_query(
+    lambda c: c.data in ("add:confirm", "add:edit", "add:cancel"),
+)
+async def yt_preview_buttons(call: types.CallbackQuery, state: FSMContext, bot: Bot):
+    # Only act when the YT flow actually owns the state. This keeps us
+    # from clashing with the AddSong.confirm handler that uses the same
+    # callback_data but different state.
+    if await state.get_state() != "yt:done":
+        return
     lang = await mongo.get_lang(call.from_user.id)
     data = await state.get_data()
-    if await state.get_state() != "yt:done":
-        await call.message.edit_text(t(lang, "stale"))
-        await call.answer()
-        return
 
-    file_bytes: bytes = data.get("yt_file_bytes", b"")
-    file_name: str = data.get("yt_file_name", "track.mp3")
-    thumb_bytes = data.get("yt_thumb_bytes")
-    mime: str = data.get("yt_mime") or "audio/mpeg"
-    title = data.get("yt_title_raw", "—")
-    artist = data.get("yt_artist_raw", "—")
+    if call.data == "add:confirm":
+        title = data.get("yt_title_raw") or "—"
+        artist = data.get("yt_artist_raw") or "—"
+        file_id = data.get("yt_sent_file_id") or ""
+        file_name = data.get("yt_file_name") or "track.mp3"
 
-    if not file_bytes:
-        await call.message.edit_text(t(lang, "yt_err_empty"),
-                                     reply_markup=main_menu_keyboard(lang))
-        await state.clear()
-        await call.answer()
-        return
+        if (title and title != "—" and artist and artist != "—"
+                and await mongo.has_song(call.from_user.id, title, artist)):
+            try:
+                await call.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                pass
+            await call.message.answer(
+                t(lang, "duplicate").format(title=title, artist=artist),
+                reply_markup=main_menu_keyboard(lang),
+            )
+            await state.clear()
+            await call.answer()
+            return
 
-    # Re-use the file_id that was already produced the first time we sent
-    # the audio to the user. Re-sending the same bytes is wasteful and the
-    # new upload might re-encode / strip metadata.
-    cached_id = data.get("yt_sent_file_id") or ""
-    if not cached_id:
-        # Edge case: yt_pick failed to send and only stored bytes (no file_id
-        # yet). Send once now and remember the id for future re-saves.
-        result = luxsaver.AudioResult(
-            file_bytes=file_bytes,
-            title=title,
-            artist=artist,
-            file_name=file_name,
-            thumb_bytes=thumb_bytes,
-            mime_type=mime,
+        await mongo.append_song(call.from_user.id, {
+            "title": title,
+            "artist": artist,
+            "original_name": file_name,
+            "audio_bytes_size": len(data.get("yt_file_bytes") or b""),
+            "file_id": file_id,
+        })
+        record_edit()
+
+        try:
+            await call.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await call.message.answer(
+            t(lang, "yt_added").format(title=title, artist=artist),
+            reply_markup=main_menu_keyboard(lang),
         )
-        sent = await _send_audio_to_user(bot, call.from_user.id, result)
-        cached_id = (sent.audio.file_id if sent and getattr(sent, "audio", None) else "")
-        if cached_id:
-            await state.update_data(yt_sent_file_id=cached_id)
+        await state.clear()
+        await call.answer(t(lang, "ok"))
+        return
 
-    await mongo.append_song(call.from_user.id, {
-        "title": title,
-        "artist": artist,
-        "original_name": file_name,
-        "audio_bytes_size": len(file_bytes),
-        "file_id": cached_id,
-    })
-    record_edit()
+    if call.data == "add:edit":
+        # Hand off to AddSong flow with the LuxSaver metadata pre-loaded.
+        await state.set_state(AddSong.title_input)
+        await state.update_data(
+            orig_title=data.get("yt_title_raw") or "",
+            orig_artist=data.get("yt_artist_raw") or "",
+            orig_cover=data.get("yt_thumb_bytes"),
+            file_id=data.get("yt_sent_file_id") or "",
+            file_name=data.get("yt_file_name") or "track.mp3",
+        )
+        try:
+            await call.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await call.message.answer(
+            t(lang, "ask_title"),
+            reply_markup=empty_keep_keyboard(lang, "title"),
+        )
+        await call.answer()
+        return
 
-    await call.message.edit_text(
-        t(lang, "yt_added").format(title=title, artist=artist),
+    # add:cancel
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await call.message.answer(
+        t(lang, "cancelled"),
         reply_markup=main_menu_keyboard(lang),
     )
     await state.clear()
-    await call.answer(t(lang, "ok"))
-
-
-# ── "Edit" → переключаемся в AddSong FSM ───────────────
-
-@router.callback_query(lambda c: c.data == "yt:edit")
-async def yt_edit(call: types.CallbackQuery, state: FSMContext):
-    lang = await mongo.get_lang(call.from_user.id)
-    if await state.get_state() != "yt:done":
-        await call.message.edit_text(t(lang, "stale"))
-        await call.answer()
-        return
-    data = await state.get_data()
-    # Carry over the audio bytes + original metadata so the user can keep
-    # them via the 'keep as-is' skip buttons.
-    await state.clear()
-    await state.set_state(AddSong.title_input)
-    await state.update_data(
-        # Title prompt pre-fills with whatever LuxSaver caption parsed.
-        orig_title=data.get("yt_title_raw", ""),
-        orig_artist=data.get("yt_artist_raw", ""),
-        file_id=data.get("yt_sent_file_id") or "",
-        file_name=data.get("yt_file_name") or "track.mp3",
-        yt_file_bytes=data.get("yt_file_bytes"),
-        yt_file_name=data.get("yt_file_name"),
-        yt_thumb_bytes=data.get("yt_thumb_bytes"),
-    )
-    await call.message.edit_text(t(lang, "ask_title"),
-                                 reply_markup=empty_keep_keyboard(lang, "title"))
     await call.answer()
 
 
-# ── "Re-download" / "Cancel" ───────────────────────────
+# ── "Re-download" / "More search" / "Cancel" ──────────
 
 @router.callback_query(lambda c: c.data == "yt:redownload")
 async def yt_redownload(call: types.CallbackQuery, state: FSMContext):
@@ -320,7 +335,6 @@ async def yt_redownload(call: types.CallbackQuery, state: FSMContext):
     await state.set_state("yt:downloading")
     progress = await call.message.edit_text(t(lang, "yt_progress_title"))
     try:
-        data = await state.get_data()
         result = await luxsaver.download_audio(
             url,
             call.from_user.id,
@@ -346,21 +360,18 @@ async def yt_redownload(call: types.CallbackQuery, state: FSMContext):
     )
     await state.set_state("yt:done")
 
-    # Try sending the freshly re-downloaded audio so the user gets a real
-    # player, not just a stale message.
     try:
-        await _send_audio_to_user(call.bot, call.from_user.id, result)
+        await _send_audio_with_actions(call.bot, call.from_user.id, result, lang)
         record_download()
     except Exception:
         pass
 
     await progress.edit_text(
-        t(lang, "yt_done").format(
+        t(lang, "yt_done_inline").format(
             title=result.title,
             artist=result.artist,
             duration=_fmt_dur(result.duration),
-        ),
-        reply_markup=yt_done_keyboard(lang),
+        )
     )
     await call.answer()
 
@@ -387,28 +398,25 @@ def _welcome(lang: str) -> str:
     return t(lang, "intro")
 
 
-async def _send_audio_to_user(bot: Bot, user_id: int, result: luxsaver.AudioResult):
-    """Send the LuxSaver payload to the user, preserving the original file
-    bytes verbatim (no re-encoding, no tag re-write).
+# ── Low-level send helper ─────────────────────────────
 
-    Behaviour:
-      * If the payload is recognised as audio by mime AND fits within the
-        Bot API audio upload limit, send via ``send_audio`` so it shows up
-        as a proper audio track with the original title/performer (parsed
-        from LuxSaver's caption) and original cover thumbnail. Crucially we
-        pass ``title=`` and ``performer=`` so Telegram's player shows the
-        real song name and author — we do NOT mutate the file bytes
-        (no ID3 re-write happens here).
-      * If it doesn't look like audio (rare: ogg/opus wrapped weirdly), is
-        too large, or send_audio refuses it, fall back to ``send_document``
-        with the original filename so the user still gets a downloadable
-        file with its real extension.
+async def _send_audio_with_actions(
+    bot: Bot,
+    user_id: int,
+    result: luxsaver.AudioResult,
+    lang: str,
+):
+    """Send the LuxSaver payload as ONE audio message WITH inline buttons.
+
+    The audio message carries the add/edit/cancel keyboard directly, so
+    the user doesn't see a separate 'yt_done' text bubble.
     """
     payload = types.BufferedInputFile(result.file_bytes, filename=result.file_name)
     thumb = (
         types.BufferedInputFile(result.thumb_bytes, filename="cover.jpg")
         if result.thumb_bytes else None
     )
+    kb = add_or_edit_keyboard(lang)
 
     looks_like_audio = bool(result.mime_type) and result.mime_type.startswith("audio/")
     has_meta = bool(result.title and result.title != "—") and bool(
@@ -416,10 +424,9 @@ async def _send_audio_to_user(bot: Bot, user_id: int, result: luxsaver.AudioResu
     )
     fits_audio = len(result.file_bytes) <= _AUDIO_MAX_BYTES
 
-    # 1) Preferred path: send as audio with the original metadata + thumb.
     if looks_like_audio and fits_audio:
         try:
-            kwargs = dict(audio=payload)
+            kwargs = dict(audio=payload, reply_markup=kb)
             if has_meta:
                 kwargs["title"] = result.title
                 kwargs["performer"] = result.artist
@@ -427,13 +434,11 @@ async def _send_audio_to_user(bot: Bot, user_id: int, result: luxsaver.AudioResu
                 kwargs["thumbnail"] = thumb
             return await bot.send_audio(chat_id=user_id, **kwargs)
         except Exception:
-            # aiogram rejects payloads that aren't real audio; fall through.
             pass
 
-    # 2) Fallback: deliver the original file as a document so the user
-    # still gets the bytes with the real filename + cover thumb.
     return await bot.send_document(
         chat_id=user_id,
         document=payload,
+        reply_markup=kb,
         thumbnail=thumb,
     )
