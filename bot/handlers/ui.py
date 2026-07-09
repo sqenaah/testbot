@@ -184,6 +184,33 @@ def cancel_keyboard(lang: str) -> InlineKeyboardMarkup:
     ])
 
 
+def empty_keep_keyboard(lang: str, field: str) -> InlineKeyboardMarkup:
+    """Two buttons under every 'enter X' prompt.
+
+    field is one of: 'title', 'artist', 'photo'. The callback_data is
+    'edit:skip:empty:<field>' or 'edit:skip:keep:<field>' so the handlers
+    can route cleanly without string parsing of free-form user input.
+    """
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text=_lbl(lang, "btn_empty"),
+                callback_data=f"edit:skip:empty:{field}",
+            ),
+            InlineKeyboardButton(
+                text=_lbl(lang, "btn_keep"),
+                callback_data=f"edit:skip:keep:{field}",
+            ),
+        ],
+        [
+            InlineKeyboardButton(text=_lbl(lang, "menu_back"),
+                                 callback_data="menu:home"),
+            InlineKeyboardButton(text=_lbl(lang, "menu_close"),
+                                 callback_data="action:cancel"),
+        ],
+    ])
+
+
 def home_keyboard(lang: str) -> InlineKeyboardMarkup:
     return main_menu_keyboard(lang)
 

@@ -249,17 +249,23 @@ async def yt_edit(call: types.CallbackQuery, state: FSMContext):
         await call.answer()
         return
     data = await state.get_data()
+    # Carry over the audio bytes + original metadata so the user can keep
+    # them via the 'keep as-is' skip buttons.
     await state.clear()
     await state.set_state(AddSong.title_input)
     await state.update_data(
-        title_raw=data.get("yt_title_raw", ""),
-        artist_raw=data.get("yt_artist_raw", ""),
+        # Title prompt pre-fills with whatever LuxSaver caption parsed.
+        orig_title=data.get("yt_title_raw", ""),
+        orig_artist=data.get("yt_artist_raw", ""),
+        file_id=data.get("yt_sent_file_id") or "",
+        file_name=data.get("yt_file_name") or "track.mp3",
         yt_file_bytes=data.get("yt_file_bytes"),
         yt_file_name=data.get("yt_file_name"),
         yt_thumb_bytes=data.get("yt_thumb_bytes"),
     )
-    from bot.handlers.addsong import _sample_preview
-    await call.message.edit_text(_sample_preview(data.get("yt_title_raw", ""), lang))
+    from bot.handlers.ui import empty_keep_keyboard
+    await call.message.edit_text(t(lang, "ask_title"),
+                                 reply_markup=empty_keep_keyboard(lang, "title"))
     await call.answer()
 
 
