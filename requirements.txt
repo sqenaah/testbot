@@ -1,0 +1,4 @@
+python-telegram-bot==21.3
+pymongo==4.8.0
+mutagen==1.47.0
+python-dotenv==1.0.1

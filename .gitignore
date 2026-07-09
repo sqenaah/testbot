@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+venv/
+
+# Env
+.env
+
+# Local data
+downloads/
+covers/
+*.mp3
+*.jpg
+*.jpeg
+*.png
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
