@@ -25,7 +25,7 @@ def _env_or_int(name: str, default: int) -> int:
 # ── Telegram bot ────────────────────────────────────────
 BOT_TOKEN: str = _env_or(
     "BOT_TOKEN",
-    "8031656183:AAHcaKVjL1COx-TbgHPAldCpbKrRG4xwOcQ",
+    "8975041591:AAG6oUH-2oYG5RGOn9Y6So9kfMINzhSg7iU",
 )
 OWNER_ID: int = _env_or_int("OWNER_ID", 8557740388)
 
