@@ -362,12 +362,28 @@ async def save_song(call: CallbackQuery, state: FSMContext, bot: Bot) -> None:
         if cover_bytes:
             send_kwargs["thumbnail"] = BufferedInputFile(cover_bytes, filename="cover.jpg")
         
-        sent = await bot.send_audio(
-            chat_id=call.from_user.id,
-            **send_kwargs,
-        )
+        try:
+            sent = await bot.send_audio(
+                chat_id=call.from_user.id,
+                **send_kwargs,
+            )
+        except Exception:
+            # Retry with document if audio upload fails or times out.
+            sent = await bot.send_document(
+                chat_id=call.from_user.id,
+                document=audio_payload,
+                thumbnail=BufferedInputFile(cover_bytes, filename="cover.jpg") if cover_bytes else None,
+                caption=f"{title if title != '—' else ''} {artist if artist != '—' else ''}".strip() or None,
+            )
         
-        new_file_id = sent.audio.file_id if sent and getattr(sent, "audio", None) else file_id
+        new_file_id = None
+        if sent is not None:
+            if getattr(sent, "audio", None):
+                new_file_id = sent.audio.file_id
+            elif getattr(sent, "document", None):
+                new_file_id = sent.document.file_id
+        if not new_file_id:
+            new_file_id = file_id
         
         # Save to playlist
         await mongo.append_song(call.from_user.id, {

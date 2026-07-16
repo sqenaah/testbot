@@ -35,6 +35,10 @@ from bot.texts import t
 router = Router()
 
 
+def _get_parse_mode(msg: Message) -> str:
+    return getattr(msg, "parse_mode", None) or "HTML"
+
+
 # ── Send command handler ────────────────────────────
 
 @router.message(Command("send"))
@@ -171,7 +175,7 @@ async def _copy_message_with_preview(
         await bot.send_message(
             chat_id,
             from_msg.text,
-            parse_mode=from_msg.parse_mode or "HTML",
+            parse_mode=_get_parse_mode(from_msg),
             reply_markup=None,
         )
     elif from_msg.photo:
@@ -181,7 +185,7 @@ async def _copy_message_with_preview(
             chat_id,
             file_id,
             caption=from_msg.caption,
-            parse_mode=from_msg.parse_mode,
+            parse_mode=_get_parse_mode(from_msg),
         )
     elif from_msg.video:
         # Video
@@ -189,7 +193,7 @@ async def _copy_message_with_preview(
             chat_id,
             from_msg.video.file_id,
             caption=from_msg.caption,
-            parse_mode=from_msg.parse_mode,
+            parse_mode=_get_parse_mode(from_msg),
         )
     elif from_msg.audio:
         # Audio
@@ -197,7 +201,7 @@ async def _copy_message_with_preview(
             chat_id,
             from_msg.audio.file_id,
             caption=from_msg.caption,
-            parse_mode=from_msg.parse_mode,
+            parse_mode=_get_parse_mode(from_msg),
         )
     elif from_msg.document:
         # Document
@@ -205,7 +209,7 @@ async def _copy_message_with_preview(
             chat_id,
             from_msg.document.file_id,
             caption=from_msg.caption,
-            parse_mode=from_msg.parse_mode,
+            parse_mode=_get_parse_mode(from_msg),
         )
     elif from_msg.voice:
         # Voice message
@@ -213,7 +217,7 @@ async def _copy_message_with_preview(
             chat_id,
             from_msg.voice.file_id,
             caption=from_msg.caption,
-            parse_mode=from_msg.parse_mode,
+            parse_mode=_get_parse_mode(from_msg),
         )
     elif from_msg.animation:
         # GIF/Animation
@@ -221,7 +225,7 @@ async def _copy_message_with_preview(
             chat_id,
             from_msg.animation.file_id,
             caption=from_msg.caption,
-            parse_mode=from_msg.parse_mode,
+            parse_mode=_get_parse_mode(from_msg),
         )
 
 
@@ -332,7 +336,7 @@ async def _send_message_to_user(
         await bot.send_message(
             user_id,
             from_msg.text,
-            parse_mode=from_msg.parse_mode or "HTML",
+            parse_mode=_get_parse_mode(from_msg),
             reply_markup=keyboard,
         )
     elif from_msg.photo:
@@ -342,7 +346,7 @@ async def _send_message_to_user(
             user_id,
             file_id,
             caption=from_msg.caption,
-            parse_mode=from_msg.parse_mode,
+            parse_mode=_get_parse_mode(from_msg),
             reply_markup=keyboard,
         )
     elif from_msg.video:
@@ -351,7 +355,7 @@ async def _send_message_to_user(
             user_id,
             from_msg.video.file_id,
             caption=from_msg.caption,
-            parse_mode=from_msg.parse_mode,
+            parse_mode=_get_parse_mode(from_msg),
             reply_markup=keyboard,
         )
     elif from_msg.audio:
@@ -360,7 +364,7 @@ async def _send_message_to_user(
             user_id,
             from_msg.audio.file_id,
             caption=from_msg.caption,
-            parse_mode=from_msg.parse_mode,
+            parse_mode=_get_parse_mode(from_msg),
             reply_markup=keyboard,
         )
     elif from_msg.document:
@@ -369,7 +373,7 @@ async def _send_message_to_user(
             user_id,
             from_msg.document.file_id,
             caption=from_msg.caption,
-            parse_mode=from_msg.parse_mode,
+            parse_mode=_get_parse_mode(from_msg),
             reply_markup=keyboard,
         )
     elif from_msg.voice:
@@ -378,7 +382,7 @@ async def _send_message_to_user(
             user_id,
             from_msg.voice.file_id,
             caption=from_msg.caption,
-            parse_mode=from_msg.parse_mode,
+            parse_mode=_get_parse_mode(from_msg),
             reply_markup=keyboard,
         )
     elif from_msg.animation:
@@ -387,7 +391,7 @@ async def _send_message_to_user(
             user_id,
             from_msg.animation.file_id,
             caption=from_msg.caption,
-            parse_mode=from_msg.parse_mode,
+            parse_mode=_get_parse_mode(from_msg),
             reply_markup=keyboard,
         )
 
