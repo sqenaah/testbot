@@ -71,6 +71,7 @@ TELETHON_SESSION: str = _env_or(
 LUX_BOT_USERNAME: str = _env_or("LUX_BOT_USERNAME", "LuxSaverBot")
 
 # ── Locale ─────────────────────────────────────────────
+DEFAULT_LANG: str = "ru"
 SUPPORTED_LANGS: tuple[str, ...] = ("hy", "ru")
 
 # ── Working dir (kept minimal — only for one-shot in-memory tempfile) ─
