@@ -95,7 +95,7 @@ def yt_pick_keyboard(lang: str, results: Iterable[dict]) -> InlineKeyboardMarkup
         dur = _fmt_duration(r.get("duration"))
         ch = r.get("channel") or "—"
         title = (r.get("title") or "—")[:48]
-        text = f"🎵 {title}  ·  {ch}"
+        text = f"⬇️ {title}  ·  {ch}"
         if dur:
             text += f"  ·  ⏱ {dur}"
         buttons.append([

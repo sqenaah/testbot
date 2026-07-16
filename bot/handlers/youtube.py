@@ -100,12 +100,17 @@ async def universal_text(message: types.Message, state: FSMContext):
         await _safe_edit_text(
             msg,
             t(lang, "yt_err_generic").format(error=str(e)[:200]),
+            reply_markup=_back(lang),
         )
         await state.clear()
         return
 
     if not results:
-        await _safe_edit_text(msg, t(lang, "yt_no_results"))
+        await _safe_edit_text(
+            msg,
+            t(lang, "yt_no_results"),
+            reply_markup=_back(lang),
+        )
         await state.clear()
         return
 
@@ -114,9 +119,20 @@ async def universal_text(message: types.Message, state: FSMContext):
         yt_channels={r["id"]: r.get("channel") for r in results},
     )
     await state.set_state("yt:picking")
+
+    preview_lines = [t(lang, "yt_results_found").format(count=len(results))]
+    for idx, result in enumerate(results[:6], start=1):
+        title = (result.get("title") or "—").strip()[:70]
+        channel = (result.get("channel") or "—").strip()[:40]
+        duration = _fmt_dur(result.get("duration"))
+        preview_lines.append(
+            f"\n{idx}. 🎵 <b>{title}</b>\n   🎤 {channel}\n   ⏱ {duration or '—'}"
+        )
+
     await _safe_edit_text(
         msg,
-        t(lang, "yt_pick_one"),
+        "\n".join(preview_lines),
+        parse_mode="HTML",
         reply_markup=yt_pick_keyboard(lang, results),
     )
 
@@ -188,6 +204,10 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         await state.clear()
         await call.answer()
         return
+
+    if not getattr(result, "title", None) and not getattr(result, "artist", None):
+        result.title = picked.get("title") or "Untitled"
+        result.artist = picked.get("channel") or "Unknown artist"
 
     # Stash the song in FSM state so the add/edit/cancel buttons can act
     # on it without re-running LuxSaver.
@@ -398,8 +418,15 @@ async def yt_redownload(call: types.CallbackQuery, state: FSMContext):
     try:
         await _send_audio_with_actions(call.bot, call.from_user.id, result, lang, state)
         record_download()
-    except Exception:
-        pass
+    except Exception as e:
+        await _safe_edit_text(
+            progress,
+            t(lang, "yt_err_generic").format(error=str(e)[:200]),
+            reply_markup=_back(lang),
+        )
+        await state.clear()
+        await call.answer()
+        return
 
     await _safe_edit_text(
         progress,
