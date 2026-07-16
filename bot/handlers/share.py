@@ -12,6 +12,7 @@ import logging
 from typing import Optional
 
 from aiogram import Bot, F, Router, types
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
 from bot.core import id3_editor, mongo
@@ -21,6 +22,21 @@ from bot.texts import t
 
 router = Router(name="share")
 log = logging.getLogger("myplaylist")
+
+
+async def _safe_edit_text(message: types.Message, text: str, **kwargs):
+    """Edit a message when possible; otherwise send a new one."""
+    try:
+        return await message.edit_text(text, **kwargs)
+    except TelegramBadRequest as exc:
+        error_text = str(exc).lower()
+        if (
+            "there is no text in the message to edit" in error_text
+            or "message to edit" in error_text
+            or "message is not modified" in error_text
+        ):
+            return await message.answer(text, **kwargs)
+        raise
 
 
 # ── Initiate sharing ────────────────────────────────
@@ -61,7 +77,8 @@ async def initiate_share(call: types.CallbackQuery, state: FSMContext, bot: Bot)
     
     await state.set_state(ShareSong.selecting_chat)
     
-    await call.message.edit_text(
+    await _safe_edit_text(
+        call.message,
         f"📤 <b>Поделиться песней</b>\n\n"
         f"Выберите чат для отправки:\n\n"
         f"<b>{title}</b> — {artist}",
@@ -106,7 +123,7 @@ async def share_to_chat(call: types.CallbackQuery, state: FSMContext, bot: Bot):
             return
     
     # Show progress
-    await call.message.edit_text("⏳ Отправляю песню...")
+    await _safe_edit_text(call.message, "⏳ Отправляю песню...")
     
     try:
         # Prepare audio
@@ -138,7 +155,8 @@ async def share_to_chat(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         await mongo.record_song_share(user_id, title, artist, target_chat_id)
         
         # Confirm
-        await call.message.edit_text(
+        await _safe_edit_text(
+            call.message,
             f"✅ Песня отправлена в <b>{target_name}</b>\n\n"
             f"🎵 {title} — {artist}",
             reply_markup=main_menu_keyboard(lang),
@@ -147,7 +165,8 @@ async def share_to_chat(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         log.info(f"User {user_id} shared '{title}' to {target_chat_id}")
         
     except Exception as e:
-        await call.message.edit_text(
+        await _safe_edit_text(
+            call.message,
             f"❌ Ошибка при отправке: {str(e)[:100]}",
             reply_markup=main_menu_keyboard(lang),
         )
@@ -164,7 +183,8 @@ async def share_cancel(call: types.CallbackQuery, state: FSMContext):
     """User cancelled sharing."""
     lang = await mongo.get_lang(call.from_user.id)
     
-    await call.message.edit_text(
+    await _safe_edit_text(
+        call.message,
         "❌ Отмена",
         reply_markup=main_menu_keyboard(lang),
     )
