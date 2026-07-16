@@ -16,6 +16,7 @@ The audio IS the action menu — no separate text bubble, no separate
 from __future__ import annotations
 
 from aiogram import Bot, F, Router, types
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 
@@ -39,6 +40,21 @@ _AUDIO_MAX_BYTES = 50 * 1024 * 1024
 router = Router(name="youtube")
 
 
+async def _safe_edit_text(message: types.Message, text: str, **kwargs):
+    """Edit a message when possible; otherwise send a new one."""
+    try:
+        return await message.edit_text(text, **kwargs)
+    except TelegramBadRequest as exc:
+        error_text = str(exc).lower()
+        if (
+            "there is no text in the message to edit" in error_text
+            or "message to edit" in error_text
+            or "message is not modified" in error_text
+        ):
+            return await message.answer(text, **kwargs)
+        raise
+
+
 @router.message(Command("youtube"))
 async def cmd_youtube(message: types.Message, state: FSMContext):
     user_id = message.from_user.id
@@ -52,8 +68,11 @@ async def cmd_youtube(message: types.Message, state: FSMContext):
 async def menu_youtube(call: types.CallbackQuery, state: FSMContext):
     lang = await mongo.get_lang(call.from_user.id)
     await state.set_state("yt:waiting_query")
-    await call.message.edit_text(t(lang, "yt_ask_query"),
-                                 reply_markup=cancel_keyboard(lang))
+    await _safe_edit_text(
+        call.message,
+        t(lang, "yt_ask_query"),
+        reply_markup=cancel_keyboard(lang),
+    )
     await call.answer()
 
 
@@ -78,14 +97,15 @@ async def universal_text(message: types.Message, state: FSMContext):
         results = await youtube.search_videos(query, max_results=6)
         record_search()
     except Exception as e:
-        await msg.edit_text(
-            t(lang, "yt_err_generic").format(error=str(e)[:200])
+        await _safe_edit_text(
+            msg,
+            t(lang, "yt_err_generic").format(error=str(e)[:200]),
         )
         await state.clear()
         return
 
     if not results:
-        await msg.edit_text(t(lang, "yt_no_results"))
+        await _safe_edit_text(msg, t(lang, "yt_no_results"))
         await state.clear()
         return
 
@@ -94,8 +114,11 @@ async def universal_text(message: types.Message, state: FSMContext):
         yt_channels={r["id"]: r.get("channel") for r in results},
     )
     await state.set_state("yt:picking")
-    await msg.edit_text(t(lang, "yt_pick_one"),
-                        reply_markup=yt_pick_keyboard(lang, results))
+    await _safe_edit_text(
+        msg,
+        t(lang, "yt_pick_one"),
+        reply_markup=yt_pick_keyboard(lang, results),
+    )
 
 
 # ── User picked a video ────────────────────────────────
@@ -107,7 +130,7 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
 
     pair = data.get("yt_results")
     if not pair:
-        await call.message.edit_text(t(lang, "stale"))
+        await _safe_edit_text(call.message, t(lang, "stale"))
         await call.answer()
         return
     results, ids = pair
@@ -127,7 +150,7 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
 
     # Show a 'downloading…' status. We edit it to 'stale' at the end so
     # the audio message is the only thing on the user's screen.
-    progress = await call.message.edit_text(t(lang, "yt_progress_title"))
+    progress = await _safe_edit_text(call.message, t(lang, "yt_progress_title"))
 
     await state.set_state("yt:downloading")
 
@@ -138,13 +161,17 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
             fallback_channel=picked.get("channel"),
         )
     except TimeoutError:
-        await progress.edit_text(t(lang, "yt_err_timeout"),
-                                 reply_markup=_back(lang))
+        await _safe_edit_text(
+            progress,
+            t(lang, "yt_err_timeout"),
+            reply_markup=_back(lang),
+        )
         await state.clear()
         await call.answer()
         return
     except Exception as e:
-        await progress.edit_text(
+        await _safe_edit_text(
+            progress,
             t(lang, "yt_err_generic").format(error=str(e)[:200]),
             reply_markup=_back(lang),
         )
@@ -153,8 +180,11 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         return
 
     if not result.file_bytes:
-        await progress.edit_text(t(lang, "yt_err_empty"),
-                                 reply_markup=_back(lang))
+        await _safe_edit_text(
+            progress,
+            t(lang, "yt_err_empty"),
+            reply_markup=_back(lang),
+        )
         await state.clear()
         await call.answer()
         return
@@ -183,7 +213,8 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
         )
         record_download()
     except Exception as e:
-        await progress.edit_text(
+        await _safe_edit_text(
+            progress,
             t(lang, "yt_err_generic").format(error=str(e)[:200]),
             reply_markup=_back(lang),
         )
@@ -198,12 +229,13 @@ async def yt_pick(call: types.CallbackQuery, state: FSMContext, bot: Bot):
 
     # Replace the progress text with a short status that points to the
     # audio message above. The actual buttons are on the audio itself.
-    await progress.edit_text(
+    await _safe_edit_text(
+        progress,
         t(lang, "yt_done_inline").format(
             title=result.title,
             artist=result.artist,
             duration=_fmt_dur(result.duration),
-        )
+        ),
     )
     await call.answer()
 
@@ -326,13 +358,16 @@ async def yt_redownload(call: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
     url = data.get("yt_url")
     if not url:
-        await call.message.edit_text(t(lang, "stale"),
-                                     reply_markup=main_menu_keyboard(lang))
+        await _safe_edit_text(
+            call.message,
+            t(lang, "stale"),
+            reply_markup=main_menu_keyboard(lang),
+        )
         await state.clear()
         await call.answer()
         return
     await state.set_state("yt:downloading")
-    progress = await call.message.edit_text(t(lang, "yt_progress_title"))
+    progress = await _safe_edit_text(call.message, t(lang, "yt_progress_title"))
     try:
         result = await luxsaver.download_audio(
             url,
@@ -340,7 +375,8 @@ async def yt_redownload(call: types.CallbackQuery, state: FSMContext):
             fallback_channel=data.get("yt_channel"),
         )
     except Exception as e:
-        await progress.edit_text(
+        await _safe_edit_text(
+            progress,
             t(lang, "yt_err_generic").format(error=str(e)[:200]),
             reply_markup=main_menu_keyboard(lang),
         )
@@ -365,12 +401,13 @@ async def yt_redownload(call: types.CallbackQuery, state: FSMContext):
     except Exception:
         pass
 
-    await progress.edit_text(
+    await _safe_edit_text(
+        progress,
         t(lang, "yt_done_inline").format(
             title=result.title,
             artist=result.artist,
             duration=_fmt_dur(result.duration),
-        )
+        ),
     )
     await call.answer()
 
@@ -379,8 +416,11 @@ async def yt_redownload(call: types.CallbackQuery, state: FSMContext):
 async def yt_cancel(call: types.CallbackQuery, state: FSMContext):
     lang = await mongo.get_lang(call.from_user.id)
     await state.clear()
-    await call.message.edit_text(_welcome(lang),
-                                 reply_markup=main_menu_keyboard(lang))
+    await _safe_edit_text(
+        call.message,
+        _welcome(lang),
+        reply_markup=main_menu_keyboard(lang),
+    )
     await call.answer()
 
 
@@ -388,8 +428,11 @@ async def yt_cancel(call: types.CallbackQuery, state: FSMContext):
 async def yt_more(call: types.CallbackQuery, state: FSMContext):
     lang = await mongo.get_lang(call.from_user.id)
     await state.set_state("yt:waiting_query")
-    await call.message.edit_text(t(lang, "yt_ask_query"),
-                                 reply_markup=cancel_keyboard(lang))
+    await _safe_edit_text(
+        call.message,
+        t(lang, "yt_ask_query"),
+        reply_markup=cancel_keyboard(lang),
+    )
     await call.answer()
 
 
