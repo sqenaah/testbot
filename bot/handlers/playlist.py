@@ -17,6 +17,7 @@ from aiogram.fsm.context import FSMContext
 
 from bot.config import BASE_DIR, is_admin
 from bot.core import mongo
+from bot.core.states import QuickEdit
 from bot.handlers.ui import (
     delete_confirm_keyboard,
     delete_playlist_keyboard,
