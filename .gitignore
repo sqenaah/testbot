@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+venv/
+.env
+
+# Local data — MongoDB holds everything we need; tmp dir is created at runtime
+downloads/
+covers/
+yt_audio/
+yt_covers/
+tmp/
+*.mp3
+*.jpg
+*.jpeg
+*.png
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
