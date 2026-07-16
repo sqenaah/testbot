@@ -674,6 +674,12 @@ def song_preview_keyboard() -> InlineKeyboardMarkup:
                 callback_data="preview:save",
             ),
             InlineKeyboardButton(
+                text="📤 Поделиться",
+                callback_data="preview:share",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
                 text="❌ Отмена",
                 callback_data="preview:cancel",
             ),

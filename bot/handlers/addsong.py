@@ -35,6 +35,7 @@ from aiogram.fsm.context import FSMContext
 
 from bot.core import fonts, id3_editor, mongo
 from bot.core.states import AddSong
+from bot.handlers import preview as preview_flow
 from bot.handlers.playlist import record_edit
 from bot.handlers.ui import (
     add_or_edit_keyboard,
@@ -190,10 +191,20 @@ async def receive_audio(message: types.Message, state: FSMContext, bot: Bot):
         # Stored cover bytes (from the original Telegram attachment, if any).
         orig_cover=orig_cover,
     )
-    await state.set_state(AddSong.title_input)
+    await preview_flow.show_song_preview(
+        bot=bot,
+        user_id=message.from_user.id,
+        title=_original_title(audio) or "",
+        artist=_original_artist(audio) or "",
+        duration=getattr(audio, "duration", 0) or 0,
+        file_size=getattr(audio, "file_size", 0) or 0,
+        cover_bytes=orig_cover,
+        state=state,
+        lang=lang,
+        file_id=audio.file_id,
+        file_name=getattr(audio, "file_name", None) or f"{message.from_user.id}.mp3",
+    )
     await message.answer(ack)
-    await message.answer(t(lang, "ask_title"),
-                         reply_markup=empty_keep_keyboard(lang, "title"))
 
 
 # ── 1b. Catch-all: any audio without an active state ─────
@@ -239,33 +250,22 @@ async def catch_all_audio(message: types.Message, state: FSMContext, bot: Bot):
         orig_cover=orig_cover,
     )
 
-    # If the attachment already contains a title or artist, show the
-    # preview immediately. Use '—' for empty fields so the preview
-    # logic treats them as intentionally empty.
     title = (getattr(audio, "title", None) or _original_title(audio) or "").strip()
     artist = (getattr(audio, "performer", None) or _original_artist(audio) or "").strip()
-    if title or artist or orig_cover:
-        # Use '—' for missing but presentable values to make UI stable.
-        title_send = title or "—"
-        artist_send = artist or "—"
-        await state.set_state(AddSong.waiting_audio)
-        await _send_preview(
-            message.from_user.id,
-            await _safe_get_user_lang(message.from_user.id),
-            await state.get_data(),
-            title_send,
-            artist_send,
-            orig_cover or b"",
-            bot=bot,
-            ack_target=message,
-            state=state,
-            via_callback=False,
-        )
-        return
-
-    # No metadata present — fall back to interactive flow.
-    await state.set_state(AddSong.waiting_audio)
-    await receive_audio(message, state, bot)
+    await preview_flow.show_song_preview(
+        bot=bot,
+        user_id=message.from_user.id,
+        title=title or "",
+        artist=artist or "",
+        duration=getattr(audio, "duration", 0) or 0,
+        file_size=getattr(audio, "file_size", 0) or 0,
+        cover_bytes=orig_cover,
+        state=state,
+        lang=await _safe_get_user_lang(message.from_user.id),
+        file_id=audio.file_id,
+        file_name=getattr(audio, "file_name", None) or f"{message.from_user.id}.mp3",
+    )
+    return
 
 
 # ── 2a. Title: text input ───────────────────────────────

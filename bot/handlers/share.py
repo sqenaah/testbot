@@ -16,7 +16,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
 from bot.core import id3_editor, mongo
-from bot.core.states import ShareSong
+from bot.core.states import ShareSong, SongPreview
 from bot.handlers.ui import share_chats_keyboard, main_menu_keyboard
 from bot.texts import t
 
@@ -47,8 +47,14 @@ async def initiate_share(call: types.CallbackQuery, state: FSMContext, bot: Bot)
     lang = await mongo.get_lang(call.from_user.id)
     data = await state.get_data()
     
-    # Check which flow we're in (AddSong or YouTube)
-    is_youtube = await state.get_state() == "yt:done"
+    current_state = await state.get_state()
+    is_youtube = current_state == "yt:done"
+    is_preview = current_state in (
+        SongPreview.viewing.state,
+        SongPreview.editing_title.state,
+        SongPreview.editing_artist.state,
+        SongPreview.editing_cover.state,
+    )
     
     # Get song metadata
     if is_youtube:
@@ -56,6 +62,11 @@ async def initiate_share(call: types.CallbackQuery, state: FSMContext, bot: Bot)
         artist = data.get("yt_artist_raw", "Unknown")
         file_bytes = data.get("yt_file_bytes")
         file_name = data.get("yt_file_name")
+    elif is_preview:
+        title = data.get("preview_title", data.get("title", "Unknown"))
+        artist = data.get("preview_artist", data.get("artist", "Unknown"))
+        file_bytes = data.get("preview_audio_bytes")
+        file_name = data.get("preview_file_name")
     else:
         # AddSong flow (from pending_song)
         title = data.get("title", "Unknown")

@@ -9,12 +9,15 @@ This replaces the old "immediate add" flow.
 """
 from __future__ import annotations
 
+import io
+
 from aiogram import Router, F, Bot
-from aiogram.types import Message, CallbackQuery, InputMediaPhoto
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 
 from bot.core import mongo, states, id3_editor
-from bot.handlers.ui import song_preview_keyboard, main_menu_keyboard, cancel_keyboard, empty_keep_keyboard
+from bot.handlers.ui import song_preview_keyboard, main_menu_keyboard, empty_keep_keyboard
 from bot.texts import t
 
 router = Router(name="preview")
@@ -41,6 +44,17 @@ def _fmt_size(n: int) -> str:
     return f"{n / (1024 * 1024):.1f} MB"
 
 
+def _build_preview_text(title: str, artist: str, duration: int, file_size: int) -> str:
+    return (
+        f"<b>🎵 Превью песни</b>\n\n"
+        f"<b>📝 Название:</b> {title or '—'}\n"
+        f"<b>🎤 Исполнитель:</b> {artist or '—'}\n"
+        f"<b>⏱️ Длительность:</b> {_fmt_duration(duration)}\n"
+        f"<b>💾 Размер:</b> {_fmt_size(file_size)}\n\n"
+        f"<i>Нажмите на кнопку, чтобы отредактировать данные</i>"
+    )
+
+
 async def show_song_preview(
     bot: Bot,
     user_id: int,
@@ -51,43 +65,64 @@ async def show_song_preview(
     cover_bytes: bytes | None,
     state: FSMContext,
     lang: str,
-) -> Message:
-    """Show song preview with editable metadata.
-    
-    Args:
-        bot: Telegram bot instance
-        user_id: Target user
-        title: Song title
-        artist: Song artist
-        duration: Duration in seconds
-        file_size: File size in bytes
-        cover_bytes: Cover image bytes (optional)
-        state: FSM state context
-        lang: User language
-    
-    Returns:
-        The sent preview message
-    """
-    # Build preview text
-    preview_text = (
-        f"<b>🎵 Превью песни</b>\n\n"
-        f"<b>📝 Название:</b> {title or '—'}\n"
-        f"<b>🎤 Исполнитель:</b> {artist or '—'}\n"
-        f"<b>⏱️ Длительность:</b> {_fmt_duration(duration)}\n"
-        f"<b>💾 Размер:</b> {_fmt_size(file_size)}\n\n"
-        f"<i>Нажмите на кнопку чтобы отредактировать данные</i>"
-    )
-    
-    # Store preview data in state
+    *,
+    file_id: str | None = None,
+    file_name: str = "track.mp3",
+    audio_bytes: bytes | None = None,
+) -> Message | None:
+    """Show a rich song preview with editable metadata and action buttons."""
+    if audio_bytes is None and file_id:
+        try:
+            file_info = await bot.get_file(file_id)
+            buf = io.BytesIO()
+            await bot.download_file(file_info.file_path, buf)
+            audio_bytes = buf.getvalue() or None
+        except Exception:
+            audio_bytes = None
+
+    preview_title = (title or "").strip() or "—"
+    preview_artist = (artist or "").strip() or "—"
+    preview_text = _build_preview_text(preview_title, preview_artist, duration, file_size)
+
     await state.update_data(
-        preview_title=title or "—",
-        preview_artist=artist or "—",
+        preview_title=preview_title,
+        preview_artist=preview_artist,
         preview_duration=duration,
         preview_size=file_size,
         preview_cover_bytes=cover_bytes,
+        preview_audio_bytes=audio_bytes,
+        preview_file_name=file_name,
+        preview_file_id=file_id or "",
     )
-    
-    # Send preview with cover if available
+
+    existing_chat_id = (await state.get_data()).get("preview_chat_id")
+    existing_message_id = (await state.get_data()).get("preview_message_id")
+
+    if existing_chat_id is not None and existing_message_id is not None:
+        try:
+            if cover_bytes:
+                await bot.edit_message_caption(
+                    chat_id=existing_chat_id,
+                    message_id=existing_message_id,
+                    caption=preview_text,
+                    parse_mode="HTML",
+                    reply_markup=song_preview_keyboard(),
+                )
+            else:
+                await bot.edit_message_text(
+                    chat_id=existing_chat_id,
+                    message_id=existing_message_id,
+                    text=preview_text,
+                    parse_mode="HTML",
+                    reply_markup=song_preview_keyboard(),
+                )
+            await state.set_state(states.SongPreview.viewing)
+            return None
+        except TelegramBadRequest:
+            pass
+        except Exception:
+            pass
+
     if cover_bytes:
         msg = await bot.send_photo(
             chat_id=user_id,
@@ -103,7 +138,11 @@ async def show_song_preview(
             parse_mode="HTML",
             reply_markup=song_preview_keyboard(),
         )
-    
+
+    await state.update_data(
+        preview_chat_id=msg.chat.id,
+        preview_message_id=msg.message_id,
+    )
     await state.set_state(states.SongPreview.viewing)
     return msg
 
@@ -143,8 +182,7 @@ async def receive_title(message: Message, state: FSMContext) -> None:
     await state.update_data(preview_title=new_title)
     await state.set_state(states.SongPreview.viewing)
     
-    # Refresh preview
-    await _refresh_preview(message, state)
+    await _refresh_preview(message.bot, state, fallback_message=message)
 
 
 @router.callback_query(lambda c: c.data == "preview:edit:artist")
@@ -176,14 +214,11 @@ async def edit_cover(call: CallbackQuery, state: FSMContext) -> None:
         return
     
     await call.answer()
-    
-    # For now, just acknowledge - full cover editing would require more UI
     await call.message.answer(
         "🖼️ <b>Редактирование обложки</b>\n\n"
         "Отправьте новое фото для обложки",
         parse_mode="HTML",
     )
-    
     await state.set_state(states.SongPreview.editing_cover)
 
 
@@ -194,11 +229,11 @@ async def receive_cover_photo(message: Message, state: FSMContext) -> None:
         return
     
     try:
-        # Download photo
         file_id = message.photo[-1].file_id
         file = await message.bot.get_file(file_id)
-        cover_buf = b""
-        await message.bot.download_file(file.file_path, cover_buf)
+        buf = io.BytesIO()
+        await message.bot.download_file(file.file_path, buf)
+        cover_buf = buf.getvalue() or None
         
         if cover_buf:
             await state.update_data(preview_cover_bytes=cover_buf)
@@ -207,7 +242,7 @@ async def receive_cover_photo(message: Message, state: FSMContext) -> None:
         await message.answer("❌ Ошибка при загрузке обложки")
     
     await state.set_state(states.SongPreview.viewing)
-    await _refresh_preview(message, state)
+    await _refresh_preview(message.bot, state, fallback_message=message)
 
 
 @router.callback_query(lambda c: c.data == "preview:listen")
@@ -249,6 +284,31 @@ async def listen_song(call: CallbackQuery, state: FSMContext, bot: Bot) -> None:
         await call.message.answer("🎧 Слушайте ☝️")
     except Exception as e:
         await call.message.answer(f"❌ Ошибка: {str(e)[:100]}")
+
+
+@router.callback_query(lambda c: c.data == "preview:share")
+async def share_song(call: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    """Start sharing the current previewed song."""
+    if await state.get_state() not in (
+        states.SongPreview.viewing,
+        states.SongPreview.editing_title,
+        states.SongPreview.editing_artist,
+        states.SongPreview.editing_cover,
+    ):
+        return
+
+    data = await state.get_data()
+    await state.update_data(
+        share_title=data.get("preview_title", "—"),
+        share_artist=data.get("preview_artist", "—"),
+        share_file_bytes=data.get("preview_audio_bytes"),
+        share_file_name=data.get("preview_file_name", "track.mp3"),
+    )
+
+    from bot.handlers import share as share_handlers
+
+    await call.answer()
+    await share_handlers.initiate_share(call, state, bot)
 
 
 @router.callback_query(lambda c: c.data == "preview:save")
@@ -356,8 +416,8 @@ async def cancel_preview(call: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
 
 
-async def _refresh_preview(message: Message, state: FSMContext) -> None:
-    """Refresh the preview message with updated data."""
+async def _refresh_preview(bot: Bot, state: FSMContext, *, fallback_message: Message | None = None) -> None:
+    """Refresh the preview message in place when possible."""
     data = await state.get_data()
     
     title = data.get("preview_title", "—")
@@ -365,29 +425,52 @@ async def _refresh_preview(message: Message, state: FSMContext) -> None:
     duration = data.get("preview_duration", 0)
     file_size = data.get("preview_size", 0)
     cover_bytes = data.get("preview_cover_bytes")
+    preview_text = _build_preview_text(title, artist, duration, file_size)
+    chat_id = data.get("preview_chat_id")
+    message_id = data.get("preview_message_id")
     
-    preview_text = (
-        f"<b>🎵 Превью песни</b>\n\n"
-        f"<b>📝 Название:</b> {title}\n"
-        f"<b>🎤 Исполнитель:</b> {artist}\n"
-        f"<b>⏱️ Длительность:</b> {_fmt_duration(duration)}\n"
-        f"<b>💾 Размер:</b> {_fmt_size(file_size)}\n\n"
-        f"<i>Нажмите на кнопку чтобы отредактировать данные</i>"
-    )
-    
-    try:
-        if cover_bytes:
-            await message.answer_photo(
-                photo=cover_bytes,
-                caption=preview_text,
-                parse_mode="HTML",
-                reply_markup=song_preview_keyboard(),
+    if chat_id is not None and message_id is not None:
+        try:
+            if cover_bytes:
+                await bot.edit_message_caption(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    caption=preview_text,
+                    parse_mode="HTML",
+                    reply_markup=song_preview_keyboard(),
+                )
+            else:
+                await bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    text=preview_text,
+                    parse_mode="HTML",
+                    reply_markup=song_preview_keyboard(),
+                )
+            return
+        except TelegramBadRequest:
+            pass
+        except Exception:
+            pass
+
+    if fallback_message is not None:
+        try:
+            if cover_bytes:
+                sent = await fallback_message.answer_photo(
+                    photo=cover_bytes,
+                    caption=preview_text,
+                    parse_mode="HTML",
+                    reply_markup=song_preview_keyboard(),
+                )
+            else:
+                sent = await fallback_message.answer(
+                    text=preview_text,
+                    parse_mode="HTML",
+                    reply_markup=song_preview_keyboard(),
+                )
+            await state.update_data(
+                preview_chat_id=sent.chat.id,
+                preview_message_id=sent.message_id,
             )
-        else:
-            await message.answer(
-                text=preview_text,
-                parse_mode="HTML",
-                reply_markup=song_preview_keyboard(),
-            )
-    except Exception:
-        pass
+        except Exception:
+            pass
