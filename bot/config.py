@@ -23,10 +23,12 @@ def _env_or_int(name: str, default: int) -> int:
 
 
 # ── Telegram bot ────────────────────────────────────────
-BOT_TOKEN: str = _env_or(
-    "BOT_TOKEN",
-    "8031656183:AAHMnpKIXNYoYUdJ0iaLezkQiHYTk8tJ99g",
-)
+# Secrets MUST come from environment variables — this repo is PUBLIC and
+# previously-committed hardcoded credentials were exposed. Never add
+# literal tokens/URIs/session strings here again.
+BOT_TOKEN: str = _env_or("BOT_TOKEN", "")
+if not BOT_TOKEN:
+    raise RuntimeError("BOT_TOKEN env var is required")
 OWNER_ID: int = _env_or_int("OWNER_ID", 8557740388)
 
 
@@ -55,19 +57,15 @@ def is_admin(user_id: int | None) -> bool:
 
 # ── MongoDB ─────────────────────────────────────────────
 # Async-friendly via Motor (under the hood it still uses pymongo driver).
-MONGO_URI: str = _env_or(
-    "MONGO_URI",
-    "mongodb+srv://Harut:cHX3Ozcx9xfUgSRX@cluster0.pk5v8ug.mongodb.net/?appName=Cluster0",
-)
+MONGO_URI: str = _env_or("MONGO_URI", "")
+if not MONGO_URI:
+    raise RuntimeError("MONGO_URI env var is required")
 MONGO_DB: str = _env_or("MONGO_DB", "myplaylist")
 
 # ── Telethon userbot (for @LuxSaverBot communication) ──
 TELETHON_API_ID: int = _env_or_int("TELETHON_API_ID", 1)
 TELETHON_API_HASH: str = _env_or("TELETHON_API_HASH", "1")
-TELETHON_SESSION: str = _env_or(
-    "TELETHON_SESSION",
-    "1ApWapzMBu1nLpf7EVKSht5TlOPDpv0Z8NAi9yshnYJp2ex4D3VMYbaT6T4Zk_w3wBP1x9Zh4iZNNwEA1GS8WvYSCkq8YKikCjt-wjKZo0OzjMND0pdUTkQacm5x4oAwbVaOiPq4hDDo8rfOz3cyUdcsRW4Hc_78BiQxOjRqWjYbKDWnG5AgWj6DbuiWy7sC_Hb1miFBCnDi5QpO-D894d0osTBJmrCjzL5vaHfzDm1ZbO77zRDtf_5IS80bE3nw1Tzso2vIx82eUv56VUx2Z63hHQw-NUPBmVIdyjZIaWmVuFla_s7RiRnIuPU9p42FHNLAOtFmaP5JxKYTrc8ih8MI6rvwFrg0=",
-)
+TELETHON_SESSION: str = _env_or("TELETHON_SESSION", "")
 LUX_BOT_USERNAME: str = _env_or("LUX_BOT_USERNAME", "LuxSaverBot")
 
 # ── Locale ─────────────────────────────────────────────

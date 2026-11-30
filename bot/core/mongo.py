@@ -4,6 +4,8 @@ Also supports caching playlists and covers to reduce database load.
 """
 from __future__ import annotations
 
+import asyncio
+import copy
 from datetime import datetime, timezone
 from typing import Any, List, Optional
 import hashlib
@@ -21,6 +23,18 @@ _db = None
 # In-memory cache for playlists to avoid repeated DB hits
 _playlist_cache: dict[int, dict] = {}
 _playlist_cache_time: dict[int, float] = {}
+
+# Per-user locks serializing read-modify-write playlist mutations so
+# concurrent delete/update calls can't lose each other's changes.
+_playlist_locks: dict[int, asyncio.Lock] = {}
+
+
+def _playlist_lock(user_id: int) -> asyncio.Lock:
+    lock = _playlist_locks.get(user_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _playlist_locks[user_id] = lock
+    return lock
 
 
 async def get_db():
@@ -193,75 +207,77 @@ async def has_fingerprint(user_id: int, fingerprint: str) -> bool:
 
 async def delete_song(user_id: int, index: int) -> Optional[dict]:
     """Remove song at the given index. Returns the removed song or None."""
-    songs = await get_songs(user_id)
-    if index < 0 or index >= len(songs):
-        return None
-    removed = songs.pop(index)
-    await playlists().update_one(
-        {"_id": user_id},
-        {"$set": {"songs": songs}},
-        upsert=True,
-    )
-    _invalidate_playlist_cache(user_id)
-    # Record audit entry for deletion and set last_action for undo.
-    await playlists().update_one(
-        {"_id": user_id},
-        {
-            "$push": {
-                "audit": {
-                    "$each": [{
-                        "action": "delete",
-                        "title": removed.get("title"),
-                        "artist": removed.get("artist"),
-                        "fingerprint": removed.get("fingerprint"),
-                        "at": datetime.now(timezone.utc),
-                    }],
-                    "$position": 0,
-                }
-            },
-            "$set": {"last_action": {"type": "delete", "data": removed, "at": datetime.now(timezone.utc)}},
-        },
-        upsert=True,
-    )
-    return removed
-
-
-async def update_song(user_id: int, index: int, updates: dict) -> Optional[dict]:
-    """Update specific fields of a song. Returns updated song or None."""
-    songs = await get_songs(user_id)
-    if index < 0 or index >= len(songs):
-        return None
-    
-    songs[index].update(updates)
-    await playlists().update_one(
-        {"_id": user_id},
-        {"$set": {"songs": songs}},
-        upsert=True,
-    )
-    _invalidate_playlist_cache(user_id)
-    # Audit the update and save last_action for undo.
-    try:
+    async with _playlist_lock(user_id):
+        songs = copy.deepcopy(await get_songs(user_id))
+        if index < 0 or index >= len(songs):
+            return None
+        removed = songs.pop(index)
+        await playlists().update_one(
+            {"_id": user_id},
+            {"$set": {"songs": songs}},
+            upsert=True,
+        )
+        _invalidate_playlist_cache(user_id)
+        # Record audit entry for deletion and set last_action for undo.
         await playlists().update_one(
             {"_id": user_id},
             {
                 "$push": {
                     "audit": {
                         "$each": [{
-                            "action": "update",
-                            "index": index,
-                            "updates": updates,
+                            "action": "delete",
+                            "title": removed.get("title"),
+                            "artist": removed.get("artist"),
+                            "fingerprint": removed.get("fingerprint"),
                             "at": datetime.now(timezone.utc),
                         }],
                         "$position": 0,
                     }
                 },
-                "$set": {"last_action": {"type": "update", "index": index, "updates": updates, "at": datetime.now(timezone.utc)}},
+                "$set": {"last_action": {"type": "delete", "data": removed, "at": datetime.now(timezone.utc)}},
             },
             upsert=True,
         )
-    except Exception:
-        pass
-    return songs[index]
+        return removed
+
+
+async def update_song(user_id: int, index: int, updates: dict) -> Optional[dict]:
+    """Update specific fields of a song. Returns updated song or None."""
+    async with _playlist_lock(user_id):
+        songs = copy.deepcopy(await get_songs(user_id))
+        if index < 0 or index >= len(songs):
+            return None
+
+        songs[index].update(updates)
+        await playlists().update_one(
+            {"_id": user_id},
+            {"$set": {"songs": songs}},
+            upsert=True,
+        )
+        _invalidate_playlist_cache(user_id)
+        # Audit the update and save last_action for undo.
+        try:
+            await playlists().update_one(
+                {"_id": user_id},
+                {
+                    "$push": {
+                        "audit": {
+                            "$each": [{
+                                "action": "update",
+                                "index": index,
+                                "updates": updates,
+                                "at": datetime.now(timezone.utc),
+                            }],
+                            "$position": 0,
+                        }
+                    },
+                    "$set": {"last_action": {"type": "update", "index": index, "updates": updates, "at": datetime.now(timezone.utc)}},
+                },
+                upsert=True,
+            )
+        except Exception:
+            pass
+        return songs[index]
 
 
 async def update_file_id(user_id: int, title: str, artist: str, file_id: str) -> None:

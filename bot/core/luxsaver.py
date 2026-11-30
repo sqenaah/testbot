@@ -78,7 +78,26 @@ async def get_client() -> TelegramClient:
 
 # ── Public API ──────────────────────────────────────────
 
+# All LuxSaver conversations share ONE user account, so replies interleave
+# in a single chat. Without serialization, two concurrent downloads would
+# each pick up the *other* request's audio reply — the wrong song would be
+# delivered. Serialize the whole request/response cycle.
+_download_lock = asyncio.Lock()
+
+
 async def download_audio(
+    youtube_url: str,
+    user_id: int,
+    *,
+    fallback_channel: Optional[str] = None,
+) -> AudioResult:
+    async with _download_lock:
+        return await _download_audio_unlocked(
+            youtube_url, user_id, fallback_channel=fallback_channel
+        )
+
+
+async def _download_audio_unlocked(
     youtube_url: str,
     user_id: int,
     *,

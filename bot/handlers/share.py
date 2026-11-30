@@ -123,15 +123,20 @@ async def share_to_chat(call: types.CallbackQuery, state: FSMContext, bot: Bot):
     else:
         try:
             target_chat_id = int(target)
-            # Get chat name from stored chats
-            chats = await mongo.get_share_chats(user_id)
-            target_name = next(
-                (c["title"] for c in chats if c["chat_id"] == target_chat_id),
-                f"Chat {target_chat_id}"
-            )
         except ValueError:
             await call.answer("⚠️ Invalid chat ID", show_alert=True)
             return
+        # Only allow chats the user explicitly saved for sharing — otherwise
+        # a crafted callback could push the bot's audio into any chat it
+        # happens to be a member of.
+        chats = await mongo.get_share_chats(user_id)
+        if not any(c.get("chat_id") == target_chat_id for c in chats):
+            await call.answer("⚠️ Chat not allowed", show_alert=True)
+            return
+        target_name = next(
+            (c["title"] for c in chats if c["chat_id"] == target_chat_id),
+            f"Chat {target_chat_id}"
+        )
     
     # Show progress
     await _safe_edit_text(call.message, "⏳ Отправляю песню...")
